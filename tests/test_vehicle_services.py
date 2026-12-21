@@ -498,3 +498,22 @@ def test_odometer_is_sent_in_miles_for_the_service_panel():
     for value in (-1, 2000001):
         with pytest.raises(ValueError, match="odometer_km"):
             VehicleServices.parse({"odometer_km": value})
+
+
+def test_saved_legacy_route_flag_preserves_fsd_parking_and_other_settings():
+    saved = {'route_following': True, 'fsd_ui_simulation': True,
+             'park_assist_simulation': True, 'park_front_middle_cm': 82,
+             'volume_pct': 27, 'latitude_deg': 43.6, 'longitude_deg': 1.44}
+    model = VehicleServices.from_saved(saved)
+    assert model.fsd_ui_simulation and model.park_assist_simulation
+    assert model.park_front_middle_cm == 82 and model.volume_pct == 27
+    assert model.latitude_deg == 43.6 and model.longitude_deg == 1.44
+    assert 'route_following' not in model.as_dict()
+    assert saved['route_following'] is True
+    assert VehicleServices.from_saved(model.as_dict()) == model
+    with pytest.raises(ValueError, match='Unknown vehicle service field: route_following'):
+        model.patched({'route_following': True})
+    with pytest.raises(ValueError, match='Unknown vehicle service field: other_flag'):
+        VehicleServices.from_saved({**saved, 'other_flag': True})
+    with pytest.raises(ValueError, match='must be true or false'):
+        VehicleServices.from_saved({**saved, 'route_following': 'true'})

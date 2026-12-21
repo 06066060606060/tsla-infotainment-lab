@@ -25,6 +25,26 @@ def test_all_browser_instances_have_distinct_profiles_and_bus_names(tmp_path):
     assert len(set(profiles)) == len(set(names)) == 3
 
 
+def test_theater_keeps_optional_helpers_out_of_the_default_renderer(tmp_path):
+    firmware = tmp_path / 'firmware'
+    state = tmp_path / 'state'
+    runtime = tmp_path / 'runtime'
+    (firmware / 'etc/chromium/extensions/cookies').mkdir(parents=True)
+    (firmware / 'etc/chromium/extensions/youtube').mkdir(parents=True)
+    (firmware / 'etc').mkdir(exist_ok=True)
+    (firmware / 'etc/customer-version').write_text('2026.44.3.2')
+    state.mkdir()
+    (state / 'vehicle-profile.json').write_text('{"signals":{"VAPI_carType":"Model3"}}')
+    args = browser_arguments(firmware, state, runtime, 'theater')
+    assert '--disable-status-bubble' in args
+    assert '--disable-tab-strip' in args
+    assert '--disable-toolbar' in args
+    assert '--disable-location-bar' in args
+    assert not any(arg.startswith('--user-agent-suffix=') for arg in args)
+    assert not any(arg.startswith('--load-extension=') for arg in args)
+    assert args[-1] == (runtime / 'welcome.html').as_uri()
+
+
 @pytest.mark.parametrize('value', ['file:///private/file', 'javascript:alert(1)', 'https://', '',
                                   'https://user:password@example.com/', 'https://example.com/\nheader'])
 def test_browser_address_rejects_non_website_input(value):

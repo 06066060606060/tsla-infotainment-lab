@@ -120,23 +120,66 @@ def publish_position(state: Path, lat: float, lon: float, course: float) -> None
 
 
 def main(argv):
+    import dbus
+    from core import atomic_json, load_json
+    from route_motion import RouteMotion
     state, host, port = Path(argv[1]), argv[2], int(argv[3])
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    bus = None
+    nav_cache, nav_checked = None, 0.0
+
+    def navigation():
+        nonlocal bus, nav_cache, nav_checked
+        if nav_cache is not None and time.monotonic() - nav_checked < 1.0:
+            return nav_cache
+        if bus is None:
+            bus = dbus.bus.BusConnection((state / 'dbus-address').read_text().strip())
+        interface = dbus.Interface(bus.get_object('com.tesla.CenterDisplay', '/LocalDataValue'),
+                                   'com.tesla.LocalDataValue')
+        values = []
+        for name in ('NAV_activeRouteStatus', 'NAV_destinationGeoLocation', 'NAV_googlePolyline'):
+            ok, value = interface.DataGetValueRequest(name, timeout=1)
+            if not ok:
+                raise ValueError('Navigation destination is not readable.')
+            values.append(str(value))
+        nav_cache, nav_checked = values, time.monotonic()
+        return values
+
+    motion = RouteMotion(state, navigation)
     started = time.monotonic()
     while True:
         now = datetime.datetime.now(datetime.timezone.utc)
-        points = track(state)
-        if points:
-            speed = track_speed(state)
-            lat, lon, course = point_at(points, speed * (time.monotonic() - started))
-            moving = (lat, lon) != points[-1]
-            sock.sendto(fix_sentences(lat, lon, now, speed if moving else 0.0, course).encode('ascii'), (host, port))
-            publish_position(state, lat, lon, course)
-        else:
-            fix = position(state)
-            if fix:
-                sock.sendto(fix_sentences(*fix, now).encode('ascii'), (host, port))
-        time.sleep(1)
+        try:
+            request = load_json(state / 'fsd-motion-request.json', {}) or {}
+            services = load_json(state / 'vehicle-services.json', {}) or {}
+            requested = (request.get('active') is True and services.get('fsd_ui_simulation') is True
+                         and Path('/proc', str(request.get('pid', -1))).exists())
+            fix = motion.tick(requested, position(state))
+            if fix is not None:
+                lat, lon, course = fix
+                sock.sendto(fix_sentences(lat, lon, now, motion.speed, course).encode('ascii'), (host, port))
+                atomic_json(state / 'fsd-motion-gps.json', dict(latitude_deg=lat, longitude_deg=lon,
+                    heading_deg=course, updated_at=time.time()))
+            elif requested:
+                fix = position(state)
+                if fix:
+                    sock.sendto(fix_sentences(*fix, now).encode('ascii'), (host, port))
+            else:
+                points = track(state)
+                if points:
+                    speed = track_speed(state)
+                    lat, lon, course = point_at(points, speed * (time.monotonic() - started))
+                    moving = (lat, lon) != points[-1]
+                    sock.sendto(fix_sentences(lat, lon, now, speed if moving else 0.0, course).encode('ascii'), (host, port))
+                    publish_position(state, lat, lon, course)
+                else:
+                    fix = position(state)
+                    if fix:
+                        sock.sendto(fix_sentences(*fix, now).encode('ascii'), (host, port))
+        except (OSError, ValueError, TypeError, dbus.DBusException) as exc:
+            print('GPS simulation:', str(exc), flush=True)
+            bus = None
+        time.sleep(.25)
 
 
 if __name__ == '__main__':

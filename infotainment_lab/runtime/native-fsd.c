@@ -8,6 +8,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <time.h>
+#include <unistd.h>
 
 /* Build the optional native FSD panel before late desktop profile writes arrive.
  * Scope the capability to markup construction: other firmware managers must
@@ -16,6 +17,7 @@ static _Thread_local unsigned fsd_markup_construction;
 static bool fsd_ui_ready;
 static _Thread_local bool fsd_is_ui_thread, fsd_refreshing;
 static void refresh_simulation(void);
+static bool simulated_fsd_engaged(void);
 static void repair_fsd_navigation_overlap(void);
 
 static bool fsd_panel_preview_enabled(void) {
@@ -42,6 +44,76 @@ bool fsd_panel_capability(void) {
     return native || (next && fsd_markup_construction && fsd_panel_preview_enabled());
 }
 
+/* The opt-in preview needs these UI models at startup, before the late
+ * vehicle profile arrives. Destination support remains separately guarded. */
+bool fsd_profile_capability(void)
+    __asm__("_ZN12VehicleUtils29hasFSDDrivingProfileSelectionEv");
+bool fsd_profile_capability(void) {
+    static bool (*next)(void);
+    if (!next) next = dlsym(RTLD_NEXT, "_ZN12VehicleUtils29hasFSDDrivingProfileSelectionEv");
+    return next && (fsd_panel_preview_enabled() || next());
+}
+static _Thread_local unsigned fsd_summary_speed_query;
+bool fsd_max_speed_capability(void) __asm__("_ZN12VehicleUtils14hasFSDMaxSpeedEv");
+bool fsd_max_speed_capability(void) {
+    static bool (*next)(void);
+    if (!next) next = dlsym(RTLD_NEXT, "_ZN12VehicleUtils14hasFSDMaxSpeedEv");
+    if (fsd_panel_preview_enabled() && fsd_summary_speed_query) return false;
+    return next && (fsd_panel_preview_enabled() || next());
+}
+
+/* No simulated cruise target exists: omit its misleading "0 Max" summary.
+ * The expanded Max Speed Offset settings retain their native capability. */
+void fsd_summary_speed(void *self)
+    __asm__("_ZN8FsdPanel22ActiveFsdCollapsedView21updateMaxSpeedReadoutEv");
+void fsd_summary_speed(void *self) {
+    static void (*next)(void *);
+    if (!next) next = dlsym(RTLD_NEXT, "_ZN8FsdPanel22ActiveFsdCollapsedView21updateMaxSpeedReadoutEv");
+    if (!next) return;
+    fsd_summary_speed_query++;
+    next(self);
+    fsd_summary_speed_query--;
+}
+
+static void publish_motion_request(bool active) {
+    const char *state = getenv("TESLA_NATIVE_STATE");
+    if (!state || !*state) return;
+    char path[4096], temporary[4096];
+    if (snprintf(path, sizeof(path), "%s/fsd-motion-request.json", state) >= (int)sizeof(path)
+        || snprintf(temporary, sizeof(temporary), "%s/.fsd-motion-%ld.tmp", state, (long)getpid()) >= (int)sizeof(temporary)) return;
+    FILE *file = fopen(temporary, "w");
+    if (!file) return;
+    fprintf(file, "{\"active\":%s,\"pid\":%ld}\n", active ? "true" : "false", (long)getpid());
+    if (fclose(file) == 0) rename(temporary, path);
+}
+
+/* The preview creates an expanded panel before optional destination support is
+ * ready. Its init would delete the destination child, leaving a cluster-state
+ * visibility binding to freed memory. Retain that parent-owned child only while
+ * initializing the expanded container. Child construction and all other queries
+ * keep the native capability, so unavailable destination controls stay inactive. */
+static _Thread_local unsigned fsd_expanded_construction;
+void fsd_expanded_init(void *self)
+    __asm__("_ZN8FsdPanel21ActiveFsdExpandedView4initEv");
+void fsd_expanded_init(void *self) {
+    static void (*next)(void *);
+    if (!next) next = dlsym(RTLD_NEXT, "_ZN8FsdPanel21ActiveFsdExpandedView4initEv");
+    if (!next) return;
+    fsd_expanded_construction++;
+    next(self);
+    fsd_expanded_construction--;
+}
+
+bool fsd_destination_capability(void)
+    __asm__("_ZN12VehicleUtils25hasFsdDestinationBehaviorEv");
+bool fsd_destination_capability(void) {
+    static bool (*next)(void);
+    if (!next) next = dlsym(RTLD_NEXT, "_ZN12VehicleUtils25hasFsdDestinationBehaviorEv");
+    bool native = next ? next() : false;
+    return native || (next && fsd_markup_construction && fsd_expanded_construction
+                      && fsd_panel_preview_enabled());
+}
+
 /* Preview an unavailable button without supplying AP readiness or engagement.
  * The native outer panel guards and the driver's preferences still apply. */
 bool fsd_start_view_visible(void *self)
@@ -55,10 +127,21 @@ bool fsd_start_view_visible(void *self) {
     bool native = next(self);
     if (!fsd_panel_preview_enabled()) return native;
     if (!fsd_ui_ready || fsd_markup_construction) return false;
+    if (simulated_fsd_engaged()) return false;
     if (native) return true;
     if (!configured) configured = dlsym(RTLD_NEXT, "_ZN12VehicleUtils27startFsdFromFsdPanelEnabledEv");
     if (!active) active = dlsym(RTLD_NEXT, "_ZN12VehicleUtils11isFSDActiveEv");
     return configured && active && configured() && !active();
+}
+
+/* Select the native active panel even before derived AP notifications settle.
+ * This only answers the FSD panel's own query; other managers keep native AP data. */
+bool fsd_panel_active(const void *self)
+    __asm__("_ZNK8FsdPanel12FsdPanelView11isFsdActiveEv");
+bool fsd_panel_active(const void *self) {
+    static bool (*next)(const void *);
+    if (!next) next = dlsym(RTLD_NEXT, "_ZNK8FsdPanel12FsdPanelView11isFsdActiveEv");
+    return simulated_fsd_engaged() || (next && next(self));
 }
 
 /* Defer visibility/state publication until the center display has completed
@@ -181,13 +264,66 @@ static struct {
     void (*get)(void *, const void *, bool *);
     void (*set)(void *, const void *, bool);
     void (*invalidate)(void *);
-    void *start, *stop, *reason, *ap;
-    int available, unavailable, stop_available, stop_unavailable, none, idle, active;
+    void *start, *stop, *reason, *ap, *panel;
+    int available, unavailable, stop_unavailable, none, idle, active, panel_start, panel_expanded;
     bool ready;
 } fsd_abi;
 static _Atomic bool simulation_running, simulation_engaged;
+static bool simulated_fsd_engaged(void) {
+    return atomic_load(&simulation_running) && atomic_load(&simulation_engaged);
+}
+
+static void *fsd_gui_speed, *fsd_gui_drive;
+static _Atomic int fsd_displayed_speed;
+
+/* Internal GUI values are read-only over D-Bus on this image. Mirror the
+ * already simulated VAPI speed through the native DataValue API instead. */
+static void mirror_driving_readout(void) {
+    if (!simulated_fsd_engaged()) return;
+    static void *source;
+    static int (*to_int)(const void *, bool *);
+    if (!source) source = dlsym(RTLD_DEFAULT, "VAPI_displaySpeed");
+    if (!fsd_gui_speed) fsd_gui_speed = dlsym(RTLD_DEFAULT, "GUI_displaySpeed");
+    if (!fsd_gui_drive) fsd_gui_drive = dlsym(RTLD_DEFAULT, "GUI_driveRailOn");
+    if (!to_int) to_int = dlsym(RTLD_NEXT, "_ZNK8QVariant5toIntEPb");
+    if (!source || !fsd_gui_speed || !fsd_gui_drive || !to_int) return;
+    NativeStorage lock, value;
+    bool valid = false, converted = false;
+    fsd_abi.lock(&lock, source);
+    fsd_abi.get(&value, source, &valid);
+    fsd_abi.unlock(&lock);
+    int speed = to_int(&value, &converted);
+    fsd_abi.destroy(&value);
+    if (valid && converted && speed >= 0 && speed <= 200) atomic_store(&fsd_displayed_speed, speed);
+}
+
 static NativeStorage previous_ap;
 static bool previous_ap_valid;
+
+/* Native blue styling is limited to Park/low speed. In the opted-in display
+ * simulation keep its palette blue while leaving all real gear/availability
+ * queries intact. Scope the presentation-only query to this native method. */
+static _Thread_local unsigned fsd_blue_palette_query;
+void fsd_blue_states(void *self)
+    __asm__("_ZN8FsdPanel12StartFsdView23updateBlueStatesAllowedEv");
+void fsd_blue_states(void *self) {
+    static void (*next)(void *);
+    if (!next) next = dlsym(RTLD_NEXT, "_ZN8FsdPanel12StartFsdView23updateBlueStatesAllowedEv");
+    if (!next) return;
+    bool preview = fsd_panel_preview_enabled() && atomic_load(&simulation_running);
+    if (preview) fsd_blue_palette_query++;
+    next(self);
+    if (preview) fsd_blue_palette_query--;
+}
+
+bool fsd_palette_parked(bool include_neutral, bool include_unknown)
+    __asm__("_ZN12VehicleUtils11isCarParkedEbb");
+bool fsd_palette_parked(bool include_neutral, bool include_unknown) {
+    static bool (*next)(bool, bool);
+    if (!next) next = dlsym(RTLD_NEXT, "_ZN12VehicleUtils11isCarParkedEbb");
+    bool native = next ? next(include_neutral, include_unknown) : false;
+    return native || (next && fsd_blue_palette_query);
+}
 
 static bool enum_value(const char *table, const char *name, int *value) {
     const EnumName *items = dlsym(RTLD_DEFAULT, table);
@@ -211,16 +347,18 @@ static bool prepare_simulation_abi(void) {
     fsd_abi.stop = dlsym(RTLD_DEFAULT, "GUI_stopFsdButtonState");
     fsd_abi.reason = dlsym(RTLD_DEFAULT, "GUI_startFsdButtonUnavailableReason");
     fsd_abi.ap = dlsym(RTLD_DEFAULT, "DAS_autopilotState");
+    fsd_abi.panel = dlsym(RTLD_DEFAULT, "GUI_fsdPanelState");
     fsd_abi.ready = fsd_abi.lock && fsd_abi.unlock && fsd_abi.variant && fsd_abi.destroy
         && fsd_abi.get && fsd_abi.set && fsd_abi.invalidate && fsd_abi.start
-        && fsd_abi.stop && fsd_abi.reason && fsd_abi.ap
+        && fsd_abi.stop && fsd_abi.reason && fsd_abi.ap && fsd_abi.panel
         && enum_value("StartFsdButtonStateNameMap", "Available", &fsd_abi.available)
         && enum_value("StartFsdButtonStateNameMap", "Unavailable", &fsd_abi.unavailable)
-        && enum_value("StopFsdButtonStateNameMap", "Available", &fsd_abi.stop_available)
         && enum_value("StopFsdButtonStateNameMap", "Unavailable", &fsd_abi.stop_unavailable)
         && enum_value("StartFsdButtonUnavailableReasonNameMap", "ReasonNone", &fsd_abi.none)
         && enum_value("AutopilotStateNameMap", "Available", &fsd_abi.idle)
-        && enum_value("AutopilotStateNameMap", "ActiveFsd", &fsd_abi.active);
+        && enum_value("AutopilotStateNameMap", "ActiveFsd", &fsd_abi.active)
+        && enum_value("FsdPanelStateNameMap", "StartFsd", &fsd_abi.panel_start)
+        && enum_value("FsdPanelStateNameMap", "ActiveFsdExpanded", &fsd_abi.panel_expanded);
     static bool warned;
     if (!fsd_abi.ready && !warned) {
         warned = true;
@@ -247,7 +385,7 @@ static void publish_simulation(void) {
     bool engaged = atomic_load(&simulation_engaged);
     set_enum(fsd_abi.ap, engaged ? fsd_abi.active : fsd_abi.idle);
     set_enum(fsd_abi.start, engaged ? fsd_abi.unavailable : fsd_abi.available);
-    set_enum(fsd_abi.stop, engaged ? fsd_abi.stop_available : fsd_abi.stop_unavailable);
+    set_enum(fsd_abi.stop, fsd_abi.stop_unavailable);
     set_enum(fsd_abi.reason, fsd_abi.none);
 }
 
@@ -272,6 +410,21 @@ static bool simulation_requested(void) {
     return !strncmp(key, "true", 4) && (key[4] == ',' || key[4] == '}' || isspace((unsigned char)key[4]));
 }
 
+/* The lab control model is authoritative for the simulated brake pedal. */
+static bool simulation_braking(void) {
+    const char *state = getenv("TESLA_NATIVE_STATE");
+    if (!state) return false;
+    char path[4096], data[4096];
+    if (snprintf(path, sizeof(path), "%s/controls.json", state) >= (int)sizeof(path)) return false;
+    FILE *file = fopen(path, "r");
+    if (!file) return false;
+    size_t size = fread(data, 1, sizeof(data) - 1, file);
+    fclose(file); data[size] = 0;
+    const char *key = strstr(data, "\"brake_pct\"");
+    const char *value = key ? strchr(key, ':') : NULL;
+    return value && strtod(value + 1, NULL) > 0;
+}
+
 static void refresh_simulation_inner(void) {
     static double checked;
     struct timespec now;
@@ -280,12 +433,27 @@ static void refresh_simulation_inner(void) {
     if (tick - checked < .2) return;
     checked = tick;
     repair_fsd_navigation_overlap();
+    if (simulated_fsd_engaged() && simulation_braking()) {
+        atomic_store(&simulation_engaged, false);
+        publish_simulation();
+        set_enum(fsd_abi.panel, fsd_abi.panel_start);
+        publish_motion_request(false);
+        fprintf(stderr, "Self-Driving UI simulation disengaged by brake\n");
+    }
     static bool (*configured)(void);
     if (!configured) configured = dlsym(RTLD_NEXT, "_ZN12VehicleUtils27startFsdFromFsdPanelEnabledEv");
     bool wanted = fsd_ui_ready && fsd_panel_preview_enabled() && configured
-        && configured() && simulation_requested() && prepare_simulation_abi();
-    if (wanted == atomic_load(&simulation_running)) return;
+        && (simulated_fsd_engaged() || configured()) && simulation_requested() && prepare_simulation_abi();
+    if (wanted == atomic_load(&simulation_running)) {
+        if (simulated_fsd_engaged()) {
+            mirror_driving_readout();
+            if (fsd_gui_speed) set_enum(fsd_gui_speed, atomic_load(&fsd_displayed_speed));
+            if (fsd_gui_drive) set_enum(fsd_gui_drive, 1);
+        }
+        return;
+    }
     atomic_store(&simulation_engaged, false);
+    publish_motion_request(false);
     if (wanted) {
         NativeStorage lock;
         fsd_abi.lock(&lock, fsd_abi.ap);
@@ -293,9 +461,11 @@ static void refresh_simulation_inner(void) {
         fsd_abi.unlock(&lock);
         atomic_store(&simulation_running, true);
         publish_simulation();
+        set_enum(fsd_abi.panel, fsd_abi.panel_start);
         fprintf(stderr, "Self-Driving UI simulation enabled; no driving controller\n");
     } else {
         atomic_store(&simulation_running, false);
+        if (fsd_gui_speed) set_enum(fsd_gui_speed, 0);
         NativeStorage lock;
         fsd_abi.lock(&lock, fsd_abi.ap);
         if (previous_ap_valid) fsd_abi.set(fsd_abi.ap, &previous_ap, false);
@@ -308,6 +478,7 @@ static void refresh_simulation_inner(void) {
         fsd_abi.destroy(&previous_ap);
         set_enum(fsd_abi.start, fsd_abi.unavailable);
         set_enum(fsd_abi.stop, fsd_abi.stop_unavailable);
+        set_enum(fsd_abi.panel, fsd_abi.panel_start);
         fprintf(stderr, "Self-Driving UI simulation disabled\n");
     }
 }
@@ -326,9 +497,11 @@ static bool simulation_value(void *dv, int *value) {
     if (!atomic_load(&simulation_running)) return false;
     bool engaged = atomic_load(&simulation_engaged);
     if (dv == fsd_abi.start) *value = engaged ? fsd_abi.unavailable : fsd_abi.available;
-    else if (dv == fsd_abi.stop) *value = engaged ? fsd_abi.stop_available : fsd_abi.stop_unavailable;
+    else if (dv == fsd_abi.stop) *value = fsd_abi.stop_unavailable;
     else if (dv == fsd_abi.reason) *value = fsd_abi.none;
     else if (dv == fsd_abi.ap) *value = engaged ? fsd_abi.active : fsd_abi.idle;
+    else if (engaged && fsd_gui_speed && dv == fsd_gui_speed) *value = atomic_load(&fsd_displayed_speed);
+    else if (engaged && fsd_gui_drive && dv == fsd_gui_drive) *value = 1;
     else return false;
     return true;
 }
@@ -371,8 +544,11 @@ FSD_LOCK_DTOR(2)
 void fsd_start_request(void *self) __asm__("_ZN18StartFsdController21submitStartFsdRequestEv");
 void fsd_start_request(void *self) {
     refresh_simulation();
+    if (atomic_load(&simulation_running) && simulation_braking()) return;
     if (atomic_load(&simulation_running)) {
         atomic_store(&simulation_engaged, true); publish_simulation();
+        set_enum(fsd_abi.panel, fsd_abi.panel_expanded);
+        publish_motion_request(true);
         fprintf(stderr, "Self-Driving UI simulation engaged\n"); return;
     }
     static void (*next)(void *);
@@ -384,6 +560,8 @@ void fsd_stop_request(void *self) {
     refresh_simulation();
     if (atomic_load(&simulation_running)) {
         atomic_store(&simulation_engaged, false); publish_simulation();
+        set_enum(fsd_abi.panel, fsd_abi.panel_start);
+        publish_motion_request(false);
         fprintf(stderr, "Self-Driving UI simulation stopped\n"); return;
     }
     static void (*next)(void *);

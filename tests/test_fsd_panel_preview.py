@@ -87,3 +87,116 @@ int main(void) {
                             worker='0', after='0', native='1', before_tick='0', unconfigured='0',
                             configured=str(int(optin == '1' and queries_present)),
                             active='0', native_visible='1', calls='7')
+
+
+@pytest.mark.skipif(sys.platform != 'linux' or not shutil.which('gcc'), reason='Linux C toolchain required')
+def test_preview_retains_destination_child_without_enabling_its_model(tmp_path):
+    """Retain the child referenced by markup; never opt its missing model in."""
+    source = Path(__file__).parents[1] / 'infotainment_lab/runtime/native-fsd.c'
+    shim = tmp_path / 'shim.so'
+    subprocess.run(['gcc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
+                    str(source), '-o', str(shim), '-ldl'], check=True)
+    framework = tmp_path / 'framework.c'
+    framework.write_text(r"""
+#include <stdbool.h>
+#include <stdio.h>
+#include <pthread.h>
+int deleted, model_queries;
+bool native_destination;
+bool destination(void) __asm__("_ZN12VehicleUtils25hasFsdDestinationBehaviorEv");
+bool destination(void) { return native_destination; }
+void expanded(void *) __asm__("_ZN8FsdPanel21ActiveFsdExpandedView4initEv");
+static void *worker(void *unused) {
+ (void)unused; printf("worker=%d ",destination()); return 0;
+}
+void expanded(void *self) {
+ (void)self;
+ if (!destination()) deleted++;
+ pthread_t thread; pthread_create(&thread,0,worker,0); pthread_join(thread,0);
+}
+void load(void *,const void *) __asm__("_ZN13ClusterWindow8loadUIMLERK7QString");
+void load(void *self,const void *name) {
+ (void)name;
+ /* Children query support before the expanded parent's init. No model exists. */
+ if (destination()) model_queries++;
+ expanded(self);
+ printf("after_init=%d ",destination());
+}
+""")
+    library = tmp_path / 'framework.so'
+    subprocess.run(['gcc', '-shared', '-fPIC', str(framework), '-o', str(library),
+                    '-pthread'], check=True)
+    main = tmp_path / 'main.c'
+    main.write_text(r"""
+#include <stdbool.h>
+#include <stdio.h>
+extern int deleted,model_queries;
+extern bool native_destination;
+bool destination(void) __asm__("_ZN12VehicleUtils25hasFsdDestinationBehaviorEv");
+void expanded(void *) __asm__("_ZN8FsdPanel21ActiveFsdExpandedView4initEv");
+void load(void *,const void *) __asm__("_ZN13ClusterWindow8loadUIMLERK7QString");
+int main(void) {
+ int panel=0;
+ load(&panel,&panel);
+ printf("deleted=%d models=%d after_markup=%d ",deleted,model_queries,destination());
+ expanded(&panel); printf("outside_deleted=%d ",deleted);
+ native_destination=true; printf("native=%d\n",destination());
+}
+""")
+    executable = tmp_path / 'probe'
+    subprocess.run(['gcc', str(main), str(library), '-o', str(executable)], check=True)
+    for optin in ('1', '0', '11'):
+        result = subprocess.run([str(executable)], capture_output=True, text=True, check=True,
+                                env=dict(os.environ, LD_PRELOAD=str(shim),
+                                         TESLA_NATIVE_FSD_PANEL_PREVIEW=optin))
+        # Both worker threads must keep the native (unavailable) capability.
+        assert result.stdout.count('worker=0') == 2
+        values = dict(item.split('=') for item in result.stdout.split())
+        retained = optin == '1'
+        assert values == dict(worker='0', after_init='0', deleted='0' if retained else '1',
+                              models='0', after_markup='0',
+                              outside_deleted='1' if retained else '2', native='1')
+
+
+@pytest.mark.skipif(sys.platform != 'linux' or not shutil.which('gcc'), reason='Linux C toolchain required')
+def test_active_menu_capabilities_require_explicit_preview(tmp_path):
+    shim = tmp_path / 'fsd.so'
+    source = Path(__file__).parents[1] / 'infotainment_lab/runtime/native-fsd.c'
+    subprocess.run(['gcc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror', str(source),
+                    '-o', str(shim), '-ldl'], check=True)
+    native = tmp_path / 'native.c'
+    native.write_text("""
+#include <stdbool.h>
+#include <stdio.h>
+bool original;
+bool profile(void) __asm__("_ZN12VehicleUtils29hasFSDDrivingProfileSelectionEv");
+bool profile(void) { return original; }
+bool speed(void) __asm__("_ZN12VehicleUtils14hasFSDMaxSpeedEv");
+bool speed(void) { return original; }
+void summary(void *p) __asm__("_ZN8FsdPanel22ActiveFsdCollapsedView21updateMaxSpeedReadoutEv");
+void summary(void *p) { (void)p; printf(" %d", speed()); }
+""")
+    library = tmp_path / 'native.so'
+    subprocess.run(['gcc', '-shared', '-fPIC', str(native), '-o', str(library)], check=True)
+    main = tmp_path / 'main.c'
+    main.write_text("""
+#include <stdbool.h>
+#include <stdio.h>
+extern bool original;
+bool profile(void) __asm__("_ZN12VehicleUtils29hasFSDDrivingProfileSelectionEv");
+bool speed(void) __asm__("_ZN12VehicleUtils14hasFSDMaxSpeedEv");
+void summary(void *p) __asm__("_ZN8FsdPanel22ActiveFsdCollapsedView21updateMaxSpeedReadoutEv");
+int main(void) {
+ printf("%d %d ", profile(), speed());
+ original = true;
+ printf("%d %d", profile(), speed());
+ summary(0);
+ printf(" %d", speed());
+}
+""")
+    executable = tmp_path / 'probe'
+    subprocess.run(['gcc', str(main), str(library), '-o', str(executable)], check=True)
+    for optin in ('1', '0', '', '11'):
+        result = subprocess.run([str(executable)], capture_output=True, text=True, check=True,
+            env=dict(os.environ, LD_PRELOAD=str(shim), TESLA_NATIVE_FSD_PANEL_PREVIEW=optin))
+        assert result.stdout == ('1 1 1 1 0 1' if optin == '1' else '0 0 1 1 1 1')

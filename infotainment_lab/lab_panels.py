@@ -229,8 +229,8 @@ class ServicesPanel(Panel):
                 notice.setObjectName('notice')
                 form.addRow(notice)
             if group == 'driver_assistance':
-                notice = QLabel('Model 3 lab interface simulation. The native Start/Stop button changes the displayed '
-                                'FSD state only; speed, gear and steering remain under your control. '
+                notice = QLabel('Model 3 lab interface simulation. The native Start button opens the Self-Driving panel and changes the displayed '
+                                'FSD state. Start selects Drive and follows the navigation destination locally at up to 40 km/h. '
                                 'Requires the FSD menus and Start from Park preferences to be enabled, then a device restart. '
                                 'Once that layout is ready, this switch applies immediately. Each restart begins disengaged.')
                 notice.setWordWrap(True)
@@ -890,7 +890,8 @@ CID_ENTER = r'''
 export PS1='[cid] \w # ' TERM=dumb
 if unshare --user --map-root-user --mount true 2>/dev/null; then
   echo "Inside the CID firmware root (read-only)."
-  exec unshare --user --map-root-user --mount sh -c 'R=$1; for d in dev proc sys tmp run; do mount --rbind "/$d" "$R/$d" 2>/dev/null; done; exec chroot "$R" /bin/bash -i' sh "$R"
+  U=$(id -u)
+  exec unshare --user --map-root-user --mount sh -c 'R=$1; U=$2; for d in dev proc sys tmp run; do mount --rbind "/$d" "$R/$d" 2>/dev/null; done; USB="/mnt/media/usb-infotainment-lab-$U"; if [ -d "$USB" ]; then MNT=$(mktemp -d "/tmp/tsla-cid-mnt.XXXXXX"); if mount --bind "$MNT" "$R/mnt" 2>/dev/null; then mkdir -p "$R/mnt/usb"; mount --bind "$USB" "$R/mnt/usb" 2>/dev/null || true; fi; fi; exec chroot "$R" /bin/bash -i' sh "$R" "$U"
 fi
 echo "User namespaces are unavailable; opening a shell in the CID firmware root instead of chrooting."
 cd "$R" && exec bash -i
@@ -932,6 +933,9 @@ class TerminalView(QPlainTextEdit):
             if event.key() == Qt.Key_C: self.copy()
             elif event.key() == Qt.Key_V: self.typed.emit(QApplication.clipboard().text().encode())
             return
+        if modifiers & Qt.ControlModifier and event.key() == Qt.Key_V:
+            self.typed.emit(QApplication.clipboard().text().encode())
+            return
         if modifiers & Qt.ControlModifier and Qt.Key_A <= event.key() <= Qt.Key_Z:
             self.typed.emit(bytes([event.key() - Qt.Key_A + 1]))
         elif event.key() in self.KEYS:
@@ -956,12 +960,17 @@ class ConsolePanel(Panel):
         self.text('Both engines open a shell inside the running CID’s read-only firmware root. '
                   'QEMU virtual machine: reaches it over SSH on 127.0.0.1 with a key this lab creates for it '
                   '(set up on first Connect; an older guest image needs a rebuild to include the SSH server). '
-                  'Native Linux / WSL: no SSH needed.')
+                  'Native Linux / WSL: no SSH needed. Use Ctrl+V or Paste to send clipboard text to the shell.')
         row = QHBoxLayout()
         self.connect_button = window.button('Connect', self.toggle, True)
         row.addWidget(self.connect_button)
         self.key_button = window.button('Set up SSH key', lambda: self.setup_key(False))
         row.addWidget(self.key_button)
+        self.paste_button = window.button('Paste', self.paste)
+        self.paste_button.setEnabled(False)
+        row.addWidget(self.paste_button)
+        self.restart_button = window.button('Restart QtCar', self.restart_center)
+        row.addWidget(self.restart_button)
         row.addStretch()
         self.key_ready = False
         self.connect_after_key = False
@@ -1067,11 +1076,20 @@ class ConsolePanel(Panel):
         self.show_text('')
         self.process.start(argv[0], argv[1:])
         self.connect_button.setText('Disconnect')
+        self.paste_button.setEnabled(True)
         self.output.setFocus()
 
     def send_bytes(self, data):
         if self.process is not None:
             self.process.write(data)
+
+    def paste(self):
+        """Send the desktop clipboard to the active PTY, like a terminal paste."""
+        self.send_bytes(QApplication.clipboard().text().encode())
+
+    def restart_center(self):
+        if not self.window.bridge.call('center-restart'):
+            self.window.show_message('A QtCar restart is already in progress.', True)
 
     def read(self):
         self.feed(bytes(self.process.readAll()).decode('utf-8', 'replace'))
@@ -1090,4 +1108,5 @@ class ConsolePanel(Panel):
             self.process.deleteLater()
         self.process = None
         self.connect_button.setText('Connect')
+        self.paste_button.setEnabled(False)
         self.feed('\n' + '[disconnected]' + '\n')

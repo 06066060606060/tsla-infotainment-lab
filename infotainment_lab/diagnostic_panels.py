@@ -19,9 +19,9 @@ class FirmwareFilesPanel(QWidget):
         heading = QLabel('Firmware replacements')
         heading.setObjectName('subtitle')
         layout.addWidget(heading)
-        hint = QLabel('Select firmware, enter an existing path inside its SquashFS, then choose a replacement. '
+        hint = QLabel('Select firmware, enter a destination path inside its SquashFS, then choose a replacement. '
                       'Stop that session before changing files. Replacements persist per image and apply on the next launch. '
-                      'Removing an entry restores the original file. QEMU guests need a rebuild for this feature.')
+                      'Missing files and parent folders are added in the overlay. Removing an entry restores the original file or removes the addition. QEMU guests need a rebuild for this feature.')
         hint.setWordWrap(True)
         layout.addWidget(hint)
         row = QHBoxLayout()
@@ -40,10 +40,10 @@ class FirmwareFilesPanel(QWidget):
         self.target.setAccessibleName('File path inside SquashFS')
         layout.addWidget(self.target)
         row = QHBoxLayout()
-        self.replace = QPushButton('Choose replacement…')
+        self.replace = QPushButton('Add or replace file…')
         self.replace.clicked.connect(self.choose)
         row.addWidget(self.replace)
-        self.remove = QPushButton('Restore selected original')
+        self.remove = QPushButton('Remove selected override')
         self.remove.clicked.connect(self.restore)
         row.addWidget(self.remove)
         row.addStretch()
@@ -91,9 +91,9 @@ class FirmwareFilesPanel(QWidget):
 
     def choose(self):
         if not self.target.text().strip():
-            self.message.setText('Enter the existing file path inside the firmware first.')
+            self.message.setText('Enter the destination file path inside the firmware first.')
             return
-        path, _ = QFileDialog.getOpenFileName(self, 'Choose replacement file')
+        path, _ = QFileDialog.getOpenFileName(self, 'Choose file to add or replace')
         if path:
             self.request('put', self.target.text().strip(), path)
 

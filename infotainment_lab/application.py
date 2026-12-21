@@ -31,6 +31,8 @@ from .steering import ACTIONS as STEERING_ACTIONS
 from . import market, vehicle_options
 from .hold_button import HoldButton
 from .diagnostic_panels import FirmwareFilesPanel, DebugPanel
+from .usb_panel import UsbPanel
+from .network_panel import NetworkPanel
 
 from .theme import apply_theme, current_colors, state, stylesheet, colors
 
@@ -257,6 +259,8 @@ class MainWindow(QMainWindow):
         self.config_panel = ConfigPanel(self)
         self.firmware_files_panel = FirmwareFilesPanel(self)
         self.debug_panel = DebugPanel(self)
+        self.usb_panel = UsbPanel(self)
+        self.network_panel = NetworkPanel(self)
         if config_draft: self.config_panel.restore_draft(config_draft)
         if browser_draft: self.browser_panel.restore_draft(browser_draft)
         for page in (self.workspace_page(), self.simulator_page(), self.camera_page(), self.diagnostics_page(), self.about_page(), self.browser_panel, self.can_page, self.config_panel, self.debug_panel):
@@ -513,6 +517,8 @@ class MainWindow(QMainWindow):
         files_box, files = card()
         files.addWidget(self.firmware_files_panel)
         self.diagnostics_tabs.addTab(files_box, 'Firmware files')
+        self.diagnostics_tabs.addTab(self.usb_panel, 'USB storage')
+        self.diagnostics_tabs.addTab(self.network_panel, 'Network')
         layout.addWidget(self.diagnostics_tabs, 1)
         self.refresh_alerts()
         return page
@@ -807,6 +813,15 @@ class MainWindow(QMainWindow):
         self.bridge.call('steering', '--button', action)
 
     def received(self, action, result):
+        if action == "network":
+            self.network_panel.received(result)
+            return
+        if action == 'usb-devices':
+            self.usb_panel.physical.received(result)
+            return
+        if action == 'usb-storage':
+            self.usb_panel.received(result)
+            return
         if action == 'firmware-files':
             self.firmware_files_panel.received(result)
             return
@@ -815,6 +830,13 @@ class MainWindow(QMainWindow):
             return
         if action == 'ssh-key':
             self.console_panel.key_result(result)
+            return
+        if action == 'center-restart':
+            if result.get('ok'):
+                self.show_message('QtCar was restarted; the other lab services stayed running.')
+            else:
+                self.show_message(result.get('error', 'QtCar could not be restarted.'), True)
+            self.bridge.call('status')
             return
         if action in ('can', 'can-start', 'can-status'):
             # Observer replies carry their own markers; an error goes to whoever asked last.

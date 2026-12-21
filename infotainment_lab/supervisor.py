@@ -42,7 +42,7 @@ OPTIONAL = {'dv-server', 'odin-engine', 'service-ui', 'service-ui-relay', 'chrom
             'vehicle-service', 'valhalla', 'tm-server', 'gps-manager', 'gps-feed', 'vehicle-observer'}
 # VAPI_carType values the firmware's libQtCarVAPI defines that keep-awake may also write.
 LANGUAGE_SETTINGS = {'GUI_language', 'GUI_manualLanguage', 'GUI_locale'}
-CAR_TYPES = ('ModelS', 'ModelS2', 'ModelX', 'Model3', 'ModelY')
+CAR_TYPES = ('ModelS', 'ModelS2', 'ModelX', 'Model3', 'ModelY', 'Cybertruck')
 
 
 def prepare_service_sockets(path=Path('/tmp/dvaccess')):
@@ -208,7 +208,8 @@ def drop_conflicting_override(state, counts, names, limit=3):
     return dropped
 
 
-def user_profile(state, base_profile: Path, *, single_display=False, firmware_version=None, navigation_engine=None) -> Path:
+def user_profile(state, base_profile: Path, *, single_display=False, firmware_version=None,
+                 navigation_engine=None, forced_car=None) -> Path:
     """The vehicle profile with the saved car-config values folded in, as if the json had been edited.
 
     The profile is the one path the firmware is built around: it is written once when a display
@@ -231,6 +232,14 @@ def user_profile(state, base_profile: Path, *, single_display=False, firmware_ve
         # Saved overrides must also match the selected firmware's interface.
         drop_conflicting_override(state, {}, ['VAPI_carType'], limit=1)
     overrides, learned = saved('config-values.json', {}), saved('car-config-learned.json', [])
+    if forced_car:
+        # A firmware profile is authoritative for the imported image.  Do not
+        # let an older Model 3 value in the shared lab state select the wrong
+        # vehicle mesh for a Cybertruck image.
+        overrides = dict(overrides)
+        overrides['VAPI_carType'] = forced_car
+        if forced_car == 'Cybertruck':
+            overrides['GUI_carTypeFullName'] = 'Cybertruck'
     car = set(signals) | config_csv.CAR_CONFIG_EXTRA | set(learned)
     signals.update({name: value for name, value in overrides.items() if name in car})
     target = state / 'vehicle-profile.json'
@@ -261,9 +270,11 @@ def vehicle_environment(config, state):
     single = bool(config.get('single_display'))
     saved = load_json(state / 'config-values.json', {})
     saved_car = saved.get('VAPI_carType') if isinstance(saved, dict) else None
-    path = user_profile(state, config_csv.profile_path(single, saved_car), single_display=single,
+    requested_car = config.get('vehicle_type') or saved_car
+    path = user_profile(state, config_csv.profile_path(single, requested_car), single_display=single,
                         firmware_version=config.get('firmware_version'),
-                        navigation_engine='Tesla' if config.get('maps') else None)
+                        navigation_engine='Tesla' if config.get('maps') else None,
+                        forced_car=config.get('vehicle_type'))
     car = load_json(path, {}).get('signals', {}).get('VAPI_carType')
     if car not in CAR_TYPES or config_csv.unsupported_car({'VAPI_carType': car}, single):
         raise ValueError('The vehicle profile does not match this firmware layout.')
@@ -273,7 +284,8 @@ def vehicle_environment(config, state):
         name in fsd_explicit and str(fsd_values.get(name)).lower() == 'true'
         for name in ('FEATURE_fullSelfDriving', 'GUI_fsdControlEnabled', 'GUI_enableStartFsdFromPark'))
     return {'TESLA_NATIVE_CAR_TYPE': car, 'TESLA_NATIVE_VEHICLE_PROFILE': str(path),
-            'UI_PLATFORM': 'M3' if single else 'SX', 'UI_VEHICLE': car, 'UI_TARGET': 'ICE',
+            'UI_PLATFORM': 'M3' if single else 'SX', 'UI_VEHICLE': car,
+            'UI_TARGET': config.get('ui_target') or 'ICE',
             'TESLA_NATIVE_EXTENDED_VIZ': '1' if single else '0',
             'TESLA_NATIVE_PARK_VIZ': '1' if single else '0',
             'TESLA_NATIVE_FSD_PANEL_PREVIEW': '1' if fsd_preview else '0',
@@ -316,6 +328,37 @@ def launch(name: str, argv: list, state: Path, env: dict, cwd=None):
     if name in RECOVERABLE:
         restart_specs[name] = (argv, state, env, cwd)
     return process
+
+
+def controlled_center_restart(state: Path, spec: tuple, request: dict):
+    """Apply one tokenised request without touching the other session services."""
+    token = request.get('token')
+    status_path = state / 'center-restart-status.json'
+    if not token:
+        atomic_json(status_path, {'state': 'failed', 'error': 'The QtCar restart request has no token.',
+                                  'updated_at': time.time()})
+        raise RuntimeError('The QtCar restart request has no token.')
+    old = children.get('center')
+    if old is None or old.poll() is not None:
+        message = 'QtCar is no longer running; the session must be restarted.'
+        atomic_json(status_path, {'token': token, 'state': 'failed', 'error': message, 'updated_at': time.time()})
+        raise RuntimeError(message)
+    atomic_json(status_path, {'token': token, 'state': 'stopping', 'pid': old.pid, 'updated_at': time.time()})
+    old.terminate()
+    try:
+        old.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        old.kill()
+        old.wait(timeout=5)
+    if stopping:
+        return
+    try:
+        process = launch('center', *spec)
+    except Exception as exc:
+        message = f'QtCar could not be restarted: {exc}'
+        atomic_json(status_path, {'token': token, 'state': 'failed', 'error': message, 'updated_at': time.time()})
+        raise RuntimeError(message) from exc
+    atomic_json(status_path, {'token': token, 'state': 'running', 'pid': process.pid, 'updated_at': time.time()})
 
 
 def command(argv, env=None, check=True, timeout=15):
@@ -481,9 +524,23 @@ def display_scale(config):
     return value if 1 <= value <= 4 else 1.0
 
 
+def center_display_size(config):
+    """Native center-display size advertised by the selected firmware profile."""
+    if config.get('single_display'):
+        value = config.get('display_size')
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            try:
+                width, height = int(value[0]), int(value[1])
+                if width > 0 and height > 0:
+                    return width, height
+            except (TypeError, ValueError):
+                pass
+    return 1920, 1200
+
+
 def screen_geometry(config, name):
     """The X screen size for one firmware display, as WxH."""
-    base = (1920, 1200) if name == "center" and config.get("single_display") else (720, 1152) if name == "center" else (1280, 480)
+    base = center_display_size(config) if name == "center" and config.get("single_display") else (720, 1152) if name == "center" else (1280, 480)
     return "%dx%d" % scaled(base, display_scale(config))
 
 
@@ -599,7 +656,7 @@ def session(config: dict):
     launch("camera-feed", ["/usr/bin/python3", RUNTIME / "camera-feed.py"], state, base)
     if config['browser']:
         launch('browser-page', ['/usr/bin/python3', RUNTIME / 'browser-page.py'], state, base)
-    gui = dict(base, TESLA_HOME=str(ui),
+    gui = dict(base, PATH=str(RUNTIME) + os.pathsep + base.get("PATH", "/usr/local/bin:/usr/bin:/bin"), TESLA_HOME=str(ui),
                TESLA_BIN=str(ui / "bin"), TESLA_LIB=str(ui / "lib"), QT_PLUGIN_PATH=str(firmware / "usr/lib/qt/plugins"),
                QT_X11_NO_MITSHM="1", QT_NO_GLIB="1", EGL_PLATFORM="x11",
                LD_LIBRARY_PATH=f"{ui}/lib:{ui}/bin:{firmware}/usr/lib/engines-3:{firmware}/usr/lib/lmms:/usr/lib/x86_64-linux-gnu:{firmware}/usr/lib",
@@ -685,15 +742,20 @@ def session(config: dict):
         launch('gps-manager', confined(profile, argv), state,
                dict(gui, HOME=str(nav['home']), LD_PRELOAD=guard))
         launch('gps-feed', ['/usr/bin/python3', HERE / 'gps_feed.py', state, '127.0.0.1', '63277'], state, base)
-    launch("center", confined("/usr/tesla/UI/bin/QtCar",
-                     [ui / "bin/QtCar", "-graphicssystem", "raster" if config.get("single_display") else "opengl", "--touch", "mouse", "--window", "%g" % ((1 if config.get("single_display") else .6) * scale),
-                      "--size", "1920x1200" if config.get("single_display") else "1200x1920", "--rotate", "0", "--rate", "60", "--fps", "5", *addresses,
-                      "--ip", "127.0.0.100", "--udp", "127.0.0.100:20101", "--udphp", "127.0.0.100:31415", "--udptx", ":4321"]), state,
-           dict(gui, DISPLAY=config["center_display"], HOME=str(state / "center-home"),
-                TESLA_V4L2_CAMERA_SHIM="1", TESLA_ADAS_CAMERA_SIM="0", TESLA_V4L2_TRACE="0",
-                TESLA_CAMERA_CONSUMER_STATUS=str(state / 'camera-consumer.json'),
-                TESLA_V4L2_FRAME_FILE=str(state / 'camera/back.rgb'), TESLA_V4L2_CAMERA_FPS="24",
-                LD_PRELOAD=preloads + f":{state}/native-browser-input.so:{state}/native-camera.so"))
+    center_size = "%dx%d" % scaled(center_display_size(config), scale)
+    center_argv = confined("/usr/tesla/UI/bin/QtCar",
+                           [ui / "bin/QtCar", "-graphicssystem", "raster" if config.get("single_display") else "opengl", "--touch", "mouse", "--window", "%g" % ((1 if config.get("single_display") else .6) * scale),
+                            "--size", center_size if config.get("single_display") else "1200x1920", "--rotate", "0", "--rate", "60", "--fps", "5", *addresses,
+                            "--ip", "127.0.0.100", "--udp", "127.0.0.100:20101", "--udphp", "127.0.0.100:31415", "--udptx", ":4321"])
+    center_env = dict(gui, DISPLAY=config["center_display"], HOME=str(state / "center-home"),
+                      TESLA_V4L2_CAMERA_SHIM="1", TESLA_ADAS_CAMERA_SIM="0", TESLA_V4L2_TRACE="0",
+                      TESLA_CAMERA_CONSUMER_STATUS=str(state / 'camera-consumer.json'),
+                      TESLA_V4L2_FRAME_FILE=str(state / 'camera/back.rgb'), TESLA_V4L2_CAMERA_FPS="24",
+                      LD_PRELOAD=preloads + f":{state}/native-browser-input.so:{state}/native-camera.so")
+    # Keep the complete launch specification so the controlled restart can
+    # recreate QtCar in the same private mount, display and IPC namespace.
+    center_spec = (center_argv, state, center_env)
+    launch("center", *center_spec)
     if config["cluster"]:
         launch("instruments", confined("/usr/tesla/UI/bin/QtCarCluster",
                               [ui / "bin/QtCarCluster", "-graphicssystem", "opengl", "--isic", "--window", "%g" % scale,
@@ -709,9 +771,19 @@ def session(config: dict):
     vehicle_observer_started = False
     while not stopping:
         elapsed = time.time() - started
+        request_path = state / 'center-restart.request'
+        request = load_json(request_path, {})
+        if isinstance(request, dict) and request.get('token'):
+            request_path.unlink(missing_ok=True)
+            controlled_center_restart(state, center_spec, request)
+            positioned = False
+            center_checked = 0
         for name in ("center", "instruments", "host-state"):
             if name in children and children[name].poll() is not None:
-                tail = (state / (name + '.log')).read_text(errors='replace')[-64000:]  # a restart logs a burst of value pushes after its marker
+                # INFOZ logs over 80 KiB between the restart request and process exit.
+                with (state / (name + '.log')).open('rb') as log:
+                    log.seek(max(0, os.fstat(log.fileno()).st_size - 256 * 1024))
+                    tail = log.read().decode(errors='replace')
                 if is_configuration_restart(children[name].returncode, tail):
                     raise ConfigurationRestart('Applying initial firmware display settings…', changed_dvs(tail), name)
                 raise RuntimeError(f"{name} exited with code {children[name].returncode}. Open Diagnostics to inspect its log.")

@@ -34,12 +34,15 @@ import market
 import vehicle_options
 import firmware_files
 import debug_logs
+import usb_storage
+import usb_devices
+import network
 from vehicle_services import VehicleServices, CAPABILITIES
 from host_graphics import selection as graphics_selection
 
 DATA = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "tsla-infotainment-lab"
 UNIT = "tsla-infotainment-lab.service"
-PACKAGES = ["squashfs-tools", "squashfuse", "fuse3", "fuse-overlayfs", "gcc", "binutils", "libx11-dev", "python3-dbus", "python3-gi",
+PACKAGES = ["clang", "libbpf-dev", "bindfs", "fuseiso", "guestmount", "guestfish", "linux-image-amd64", "squashfs-tools", "squashfuse", "fuse3", "fuse-overlayfs", "gcc", "binutils", "libx11-dev", "python3-dbus", "python3-gi",
             "dbus-x11", "xserver-xephyr", "x11-utils", "xdotool", "mesa-utils", "pulseaudio-utils",
             "alsa-utils", "libasound2-plugins", "libnss3", "libgbm1", "libatk-bridge2.0-0", "pkexec",
             "libxkbcommon-x11-0", "libxcb-cursor0", "libegl1", "libgl1", "libglx-mesa0", "python3-pil", "ffmpeg",
@@ -232,7 +235,8 @@ def verify_builds(root: Path, profile: dict):
                 header = stream.read(20)
             if len(header) != 20 or header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\x3e\x00":
                 raise ValueError(f"{name} requires a different architecture; this launch profile needs x86_64 ELF.")
-            continue
+            if not profile.get(key):
+                continue
         notes = run(["readelf", "-n", executable]).stdout
         if profile[key] not in notes:
             raise ValueError(f"{name} does not match the tested build. A new compatibility profile is required.")
@@ -335,11 +339,17 @@ def _start(identifier: str, map_id: str | None, browser: bool, cluster: bool):
     runtime = DATA / "engine"
     stage_runtime(runtime)
     config = {"firmware": str(root), "managed_mounts": True, "single_display": bool(profile.get("single_display")), "firmware_version": item["version"], "firmware_id": identifier, "map_id": map_id, "state": str(session), "profile": profile["id"],
+              "vehicle_type": profile.get("vehicle_type"), "ui_target": profile.get("ui_target"),
+              "display_size": profile.get("display_size"),
               "browser": browser, "cluster": cluster, "maps": maps,
               "display": os.environ.get("DISPLAY", ":0"), "pulse": os.environ.get("PULSE_SERVER", ""),
               "wsl": "microsoft" in platform.release().lower(),
-              "display_scale": display_scale.firmware_scale(bool(profile.get("single_display")))}
+              "display_scale": display_scale.firmware_scale(bool(profile.get("single_display")),
+                                                              base_size=profile.get("display_size"))}
     atomic_json(session / "config.json", config)
+    # A request from a previous session must never restart the next QtCar.
+    for path in (session / 'center-restart.request', session / 'center-restart-status.json'):
+        path.unlink(missing_ok=True)
     atomic_json(session / 'controls.json', Simulation().as_dict())
     camera = load_json(session / 'camera-source.json', {})
     if camera.get('mode') == 'replay':
@@ -355,7 +365,15 @@ def _start(identifier: str, map_id: str | None, browser: bool, cluster: bool):
     atomic_json(session / "status.json", {"phase": "starting", "profile": profile["id"], "components": {}})
     systemctl("reset-failed", UNIT)
     extra_env = ['--setenv=XAUTHORITY=' + os.environ['XAUTHORITY']] if os.environ.get('XAUTHORITY') else []
-    run(["systemd-run", "--user", "--unit=" + UNIT, "--collect", *extra_env, "--property=KillMode=control-group",
+    systemctl("start", "tsla-infotainment.slice", check=True)
+    # Install the kernel filter before any firmware process can send packets.
+    for attempt in range(40):
+        if network.request({"operation": "status"}).get("ready"):
+            break
+        time.sleep(.1)
+    else:
+        raise RuntimeError("Network observer is not ready. Run Runtime setup before starting the session.")
+    run(["systemd-run", "--user", "--slice=tsla-infotainment.slice", "--unit=" + UNIT, "--collect", *extra_env, "--property=KillMode=control-group",
          "--property=TimeoutStopSec=8", "/usr/bin/python3", runtime / "supervisor.py", session / "config.json"])
     return status()
 
@@ -393,8 +411,8 @@ def vehicle_services_state():
     # Repeated wheel presses can arrive before the next feedback report. Keep
     # the latest request until the runtime acknowledges that file version.
     if path.exists() and feedback.get('config_mtime_ns') != path.stat().st_mtime_ns:
-        return VehicleServices.parse(load_json(path, {})).as_dict()
-    return VehicleServices.parse(feedback.get('state') or load_json(path, {})).as_dict()
+        return VehicleServices.from_saved(load_json(path, {})).as_dict()
+    return VehicleServices.from_saved(feedback.get('state') or load_json(path, {})).as_dict()
 
 
 def publish_can_state(**state):
@@ -699,9 +717,32 @@ def restart():
     return start(identifier, map_id, config['browser'], config['cluster'])
 
 
+def restart_center():
+    """Ask the running supervisor to restart only the center QtCar process."""
+    session_config()
+    state = DATA / 'session'
+    token = f'{time.time_ns()}-{os.getpid()}'
+    status_path = state / 'center-restart-status.json'
+    request_path = state / 'center-restart.request'
+    atomic_json(status_path, {'token': token, 'state': 'requested', 'updated_at': time.time()})
+    atomic_json(request_path, {'token': token, 'requested_at': time.time()})
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        status = load_json(status_path, {})
+        if status.get('token') == token and status.get('state') in ('running', 'failed'):
+            if status.get('state') == 'failed':
+                raise RuntimeError(status.get('error', 'QtCar could not be restarted.'))
+            return status
+        if systemctl('is-active', UNIT).returncode != 0:
+            raise RuntimeError('The infotainment session stopped while QtCar was restarting.')
+        time.sleep(.1)
+    return {'token': token, 'state': 'requested', 'message': 'The supervisor is still processing the restart request.'}
+
+
 def stop():
     if systemctl('is-active', UNIT).stdout.strip() in ('active', 'activating', 'deactivating'):
         systemctl("stop", UNIT, check=True)
+    usb_storage.request(DATA, {"operation": "eject"})
     atomic_json(DATA / "session/status.json", {"phase": "stopped", "components": {}})
     # Unmount only this application's own FUSE mounts, after its clients stop.
     for directory in ('views', 'mounts'):
@@ -757,6 +798,9 @@ def setup(uid: int):
         raise ValueError("Choose a normal desktop user for runtime ownership.")
     run(["apt-get", "update"], timeout=300)
     run(["apt-get", "install", "-y", *PACKAGES], timeout=900)
+    usb_storage.prepare(owner.pw_uid, owner.pw_gid)
+    usb_devices.install_storage_access(owner.pw_gid)
+    network.install(uid, PACKAGE)
     policy_source = PACKAGE / "runtime/media-apparmor.profile"
     policy_target = Path("/etc/apparmor.d/tsla-infotainment-lab-media")
     if policy_target.is_symlink():
@@ -778,7 +822,7 @@ def setup(uid: int):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("probe", "import", "start", "stop", "status", "setup", "report", "debug", "firmware-files", "controls", "preview", "capture", "focus", "restart", "camera", "camera-preview", "replay", "vehicle-services", "vehicle-alerts", "config-values", "browser", "steering", "can", "can-start", "can-status", "can-setup", "factory-reset", "qemu-check", "ssh-key", "qemu-start", "qemu-status", "qemu-stop"))
+    parser.add_argument("action", choices=("probe", "import", "start", "stop", "status", "usb-storage", "usb-devices", "network", "setup", "report", "debug", "firmware-files", "controls", "preview", "capture", "focus", "restart", "center-restart", "camera", "camera-preview", "replay", "vehicle-services", "vehicle-alerts", "config-values", "browser", "steering", "can", "can-start", "can-status", "can-setup", "factory-reset", "qemu-check", "ssh-key", "qemu-start", "qemu-status", "qemu-stop"))
     parser.add_argument('--button')
     parser.add_argument('--target')
     parser.add_argument('--replacement-operation', choices=('list', 'put', 'remove'), default='list')
@@ -805,9 +849,24 @@ def main(argv=None):
     try:
         if args.action == 'ssh-key' and args.engine != 'qemu':
             raise ValueError('The SSH console needs the virtual-hardware (QEMU) engine.')
-        if args.action == 'firmware-files':
+        if args.action == 'network':
+            if args.engine != 'native':
+                raise ValueError('The network observer currently supports native sessions only.')
+            result = network.request(json.loads(args.payload or '{}'))
+            group = systemctl('show', UNIT, '--property=ControlGroup', '--value').stdout.strip()
+            if group and '/tsla-infotainment.slice/' not in group:
+                result.update(ready=False, error='Restart the Tesla session to place it inside the network filter.')
+        elif args.action == 'usb-devices':
+            if args.engine != 'native':
+                raise ValueError('Physical USB handoff currently supports the native WSL engine, not the QEMU guest.')
+            result = usb_devices.request(DATA, json.loads(args.payload or '{}'))
+        elif args.action == 'usb-storage':
+            if args.engine != 'native':
+                raise ValueError('USB folder/image mounting is available in the native engine only.')
+            result = usb_storage.request(DATA, json.loads(args.payload or '{}'), args.path)
+        elif args.action == 'firmware-files':
             result = firmware_replacements(args.id or '', args.replacement_operation, args.target, args.path, args.vm_directory)
-        elif args.engine == 'qemu' and args.action not in ('import', 'factory-reset', 'qemu-check', 'qemu-start', 'qemu-status', 'qemu-stop'):
+        elif args.engine == 'qemu' and args.action not in ('import', 'factory-reset', 'qemu-check', 'qemu-start', 'qemu-status', 'qemu-stop', 'center-restart'):
             sys.path.insert(0, str(PACKAGE.parent))
             from infotainment_lab.virtual_control import dispatch
             result = dispatch(args, sys.modules[__name__])
@@ -838,6 +897,10 @@ def main(argv=None):
         elif args.action == "factory-reset": result = factory_reset()
         elif args.action == "setup": result = setup(args.uid)
         elif args.action == 'restart': result = restart()
+        elif args.action == 'center-restart':
+            if args.engine != 'native':
+                raise ValueError('Controlled QtCar restart is available for the native engine only.')
+            result = restart_center()
         elif args.action == 'camera': result = set_camera(args.source, args.path)
         elif args.action == 'camera-preview': result = camera_preview()
         elif args.action == 'replay': result = set_replay(json.loads(args.payload))

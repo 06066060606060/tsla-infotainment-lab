@@ -179,8 +179,10 @@ enabled it at the user's request.
 Once the FSD panel layout is ready, the switch applies immediately:
 
 - Enabled and disengaged: native button Available, AP state Available.
-- Click **Start Self-Driving**: native AP state ActiveFsd, Stop button Available.
-- Click **Stop Self-Driving**: return to Available.
+- Click **Start Self-Driving**: native AP state ActiveFsd; the button disappears
+  and the native expanded Self-Driving panel opens on the left. No Stop button
+  is advertised. The panel can be collapsed and expanded using its native controls.
+- Use the lab simulation switch to leave the simulated engaged state.
 - Disable the simulation: restore the previous AP value/validity and native
   button availability. A device restart always begins disengaged.
 
@@ -188,14 +190,28 @@ The adapter resolves enum values from the running image's native maps. Only
 the opted-in Start state, Stop state, Start unavailability reason and AP state
 are substituted before their native EventLocker commits. Observers therefore
 do not alternate between native unavailable feedback and simulated availability.
+The panel state is selected on engagement/disengagement only, so native collapse
+and expansion remain available. The opt-in preview exposes the native driving
+profile and maximum-speed UI capabilities during startup; destination support
+keeps its native guards.
 The native manager continues its normal work. Start/Stop controller requests
 are handled locally while this simulation is enabled; no controller request is
 forwarded. The tested Qt4 constructors/destructors own the opaque value/locker
 storage, without accessing DataValue object offsets. Missing ABI functions or
 enum names leave simulation disabled with a diagnostic message.
 
-This changes interface state only. It supplies no perception, steering, speed,
-gear changes, FSD route execution or physical CAN controller.
+Start also requests a local route-following simulation: select Drive, read the
+active native navigation destination, calculate an offline Valhalla road route,
+and advance GPS and displayed speed together (up to 40 km/h, gradual acceleration
+and stopping at arrival). Steering telemetry follows changes in route heading.
+Without an active destination or valid offline route it remains stopped in Drive.
+The calculated route can differ from the native provider's selected route; it
+shares its destination, not its proprietary route geometry. Manual changes to
+simulator controls or active dashcam replay yield control until simulation is
+disabled and enabled again. Disabling stops simulated speed without forcing Park.
+The collapsed panel omits the cruise-target readout because no AP target exists.
+Motion feedback is written to `session/fsd-motion-status.json`. This supplies no
+perception or physical CAN/driving controller.
 
 ### Local FSD region simulation
 

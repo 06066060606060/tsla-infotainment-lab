@@ -56,8 +56,9 @@ def live(name):
 
 def unsupported_car(values, single_display):
     """Why these values cannot be used on this layout, or ''. The S/X layout has no Model 3 interface."""
-    if str(values.get('VAPI_carType')) in ('Model3', 'ModelY') and not single_display:
-        return 'This is a Model 3/Y configuration. This firmware image has only the Model S/X interface, so it cannot be imported.'
+    car = str(values.get('VAPI_carType'))
+    if car in ('Model3', 'ModelY', 'Cybertruck') and not single_display:
+        return 'This is a single-display vehicle configuration. This firmware image has only the Model S/X interface, so it cannot be imported.'
     if single_display and str(values.get('VAPI_carType')) in ('ModelS', 'ModelS2', 'ModelX'):
         return 'This is a Model S/X configuration. This firmware image uses the Model 3 interface, so it cannot be imported.'
     return ''
@@ -66,11 +67,14 @@ def unsupported_car(values, single_display):
 PROFILE = Path(__file__).parent / 'runtime' / 'vehicle-profile-model-x-mcu2.json'
 MODEL3_PROFILE = PROFILE.with_name('vehicle-profile-model-3-mcu2.json')
 MODELY_PROFILE = PROFILE.with_name('vehicle-profile-model-y-mcu2.json')
+CYBERTRUCK_PROFILE = PROFILE.with_name('vehicle-profile-cybertruck-infoz.json')
 
 
 def profile_path(single_display=False, car=None):
     """The base vehicle profile; `car` (the saved VAPI_carType) picks Model Y on the Model 3/Y layout."""
     if single_display:
+        if car == 'Cybertruck':
+            return CYBERTRUCK_PROFILE
         return MODELY_PROFILE if car == 'ModelY' else MODEL3_PROFILE
     return PROFILE
 

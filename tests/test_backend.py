@@ -172,6 +172,7 @@ def test_mount_never_overlays_an_existing_directory(tmp_path, monkeypatch):
 
 
 def test_stop_is_idempotent_and_uses_only_owned_mounts(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend.usb_storage, 'mounted', lambda: False)
     monkeypatch.setattr(backend, 'DATA', tmp_path)
     calls = []
     monkeypatch.setattr(backend, 'systemctl', lambda *a, **kw: calls.append(a) or SimpleNamespace(stdout='inactive', returncode=3))
@@ -589,6 +590,7 @@ def test_factory_reset_clears_cache_but_keeps_user_files(tmp_path, monkeypatch):
 
 
 def test_factory_reset_unmounts_a_held_image_lazily(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend.usb_storage, 'mounted', lambda: False)
     (tmp_path / 'mounts/abc').mkdir(parents=True)
     (tmp_path / 'session').mkdir()
     mounted, calls = {str(tmp_path / 'mounts/abc')}, []
@@ -728,3 +730,17 @@ def test_can_start_passes_the_profile_and_replaces_a_service_on_another_one(tmp_
     backend.can_start(profile='models')
     assert stopped and started[0][started[0].index('--profile') + 1] == 'models'
     assert started[0][started[0].index('--databases') + 1] == str(tmp_path / 'can-databases')
+
+
+def test_service_toggle_migrates_legacy_state_without_losing_park_assist(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, 'DATA', tmp_path)
+    monkeypatch.setattr(backend, 'publish_can_state', lambda **state: None)
+    path = tmp_path / 'session/vehicle-services.json'
+    backend.atomic_json(path, {'route_following': True, 'park_assist_simulation': True,
+                              'park_front_middle_cm': 82, 'volume_pct': 27})
+    result = backend.set_vehicle_services({'fsd_ui_simulation': True})
+    assert result['fsd_ui_simulation'] is True
+    assert result['park_assist_simulation'] is True
+    assert result['park_front_middle_cm'] == 82 and result['volume_pct'] == 27
+    assert 'route_following' not in backend.load_json(path)
+    assert backend.set_vehicle_services({'fsd_ui_simulation': False})['fsd_ui_simulation'] is False

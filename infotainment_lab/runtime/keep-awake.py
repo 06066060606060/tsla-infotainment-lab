@@ -13,6 +13,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from usb_storage import display_values as usb_display_values
 from simulation import Simulation, display_values as driving_values, indicator_values
 from vehicle_services import (VehicleServices, REQUEST_FIELDS, CAPABILITIES, DisplayWriter,
                               display_values, equivalent, speed_display_values, replay_location,
@@ -271,6 +272,14 @@ while True:
             if stamp != config_values_stamp:
                 loaded = read_json('config-values.json', {})
                 if isinstance(loaded, dict):
+                    # The selected firmware profile wins over stale values left
+                    # by a previous Model 3/Y session.  Without this, the
+                    # service mirror changes the native Cybertruck identity
+                    # back to Model3 after the profile has loaded.
+                    if os.environ.get('TESLA_NATIVE_CAR_TYPE') == 'Cybertruck':
+                        loaded = dict(loaded)
+                        loaded['VAPI_carType'] = 'Cybertruck'
+                        loaded['GUI_carTypeFullName'] = 'Cybertruck'
                     config_values, config_values_stamp = loaded, stamp
                     car = car_config()
                     config_skip.clear()
@@ -356,7 +365,7 @@ while True:
             stamp = (state / 'vehicle-services.json').stat().st_mtime_ns
             changed_config = stamp != config_stamp
             if changed_config:
-                model = VehicleServices.parse(read_json('vehicle-services.json'))
+                model = VehicleServices.from_saved(read_json('vehicle-services.json'))
                 config_stamp, service_dirty, last_source = stamp, True, 'desktop'
                 errors.pop('config', None)
         except FileNotFoundError:
@@ -440,6 +449,10 @@ while True:
         replay = read_json('replay-status.json', {}) or {}
         request = read_json('replay-request.json', {}) or {}
         gps = replay_location(replay, request, time.time())
+        motion_gps = read_json('fsd-motion-gps.json', {}) or {}
+        if gps is None and 0 <= time.time() - motion_gps.get('updated_at', 0) < 2:
+            gps = VehicleServices.parse({key: motion_gps[key]
+                for key in ('latitude_deg', 'longitude_deg', 'heading_deg')})
         current_gps = gps.as_dict() if gps else None
         if current_gps is None and last_gps is not None:
             service_dirty = True
@@ -490,6 +503,10 @@ while True:
                     service_details.setdefault(service, {}).update(fix_details)
                 if tick >= next_slow:
                     writer.apply({'awake': awake}, verify_cached=True)
+                    _, usb_detail = writer.apply({'usb_storage': usb_display_values(state.parent)}, verify_cached=True)
+                    usb_feedback = read_json('usb-storage-feedback.json', {})
+                    usb_feedback[service] = usb_detail['usb_storage']
+                    atomic_json('usb-storage-feedback.json', usb_feedback)
                 if tick >= next_network and snapshot.get("checked_at") is not None:  # not before the first probe: the default says offline
                     writer.apply({'network': network_values(snapshot)}, verify_cached=True)
                 # Recheck explicit local FSD UI inputs that firmware service defaults

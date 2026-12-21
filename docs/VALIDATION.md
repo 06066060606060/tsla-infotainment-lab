@@ -1,5 +1,87 @@
 # Validation record
 
+## Service-state compatibility, Park Assist and blue FSD palette (2026-11-05)
+
+- The saved `vehicle-services.json` included an obsolete boolean `route_following`.
+  Strict parsing rejected the entire saved state, so service setters failed and
+  the runtime kept the default disabled Park Assist telemetry. Added a saved-state
+  migration used by the backend and keep-awake, preserving all supported values.
+  New API patches still reject obsolete/unknown keys; errors now name the fields.
+- The local Park Assist simulation was enabled but `VAPI_parkAssist` was `None`.
+  Backed up session state, migrated it through the backend, saved `Tesla` as the
+  explicit local hardware profile and restarted the owned session. Native readback
+  confirms `PARK_status=Enabled`, `PARK_USS_status=Enabled`,
+  `PARK_frontLeft=250.000`, `VAPI_parkAssist=Tesla`, with no service-state errors.
+- Native `StartFsdView::updateBlueStatesAllowed()` selects its blue palette using
+  the parked/speed conditions. In the active opt-in UI simulation, the shim scopes
+  its palette-only parked query to this method. Other threads/callers keep native
+  gear queries; availability and native fallback behavior remain independent.
+  Inspected blue Start and Stop buttons in native screenshots. A Drive/50 km/h
+  simulator input was also inspected with a blue Start button after settings
+  settled. Changing drive rail/profile can reset engagement; this check does not
+  claim engagement continuity through that transition.
+- Exercised simulation off/on using the service setter: both updates were
+  acknowledged without errors; start state changed to `Unavailable` then
+  `Available`. Park Assist stayed enabled. Restored Park/0 km/h and left the UI
+  simulation enabled. The session remains running. Original firmware is unchanged.
+- 131 service-model/backend/native-simulation tests passed, plus 5 preview/lifetime
+  and navigation-layout cases (136 total). Coverage includes stale state migration,
+  preserving parking/GPS/audio settings, strict new API validation, on/off toggles,
+  blue styling in idle/engaged states and native parked queries outside styling.
+  `git diff --check` passed. These checks concern the lab, without vehicle hardware.
+
+
+## Model 3 Self-Driving panel recovery (2026-11-05)
+
+- Target: the local native `2026.26.6.5` ICE/MRB single-display session, image
+  `8bf0f4c41de1f34a`. The saved FSD values were true, but
+  `GUI_fsdControlEnabled` was absent from `config-explicit.json`; the running
+  QtCar environment consequently had `TESLA_NATIVE_FSD_PANEL_PREVIEW=0`.
+  Re-saved the existing FSD menu/start inputs as explicit overrides using the
+  backend and restarted the owned session. Backups remain outside the repository.
+- Enabling the preview exposed a startup use-after-free. GDB traced
+  `ActiveFsdExpandedView::init()` deleting its destination-settings child, then
+  a cluster-state callback calling `DisplayView::show()` on the freed object.
+  Retaining destination capability throughout markup was rejected: child options
+  then queried a missing `FsdDestinationBehaviorModel`. The final shim scopes
+  retention to expanded-container initialization inside preview markup only;
+  children, other threads and subsequent queries retain native availability.
+- Native readback after the normal restart: the three FSD menu inputs and
+  `GUI_enableStartFsdFromPark` were true, start state was `Available`, reason was
+  `ReasonNone`, panel state was `StartFsd`, and hardware profile was `TeslaAP3`.
+  `/proc` confirmed preview enabled. Inspected a native screenshot showing the
+  blue Start Self-Driving button. The session stayed running without a
+  configuration restart. The diagnostic GDB wrapper is absent from the final
+  staged supervisor; the original firmware remains read-only.
+- Tests: 7 panel-preview/lifetime and engagement-simulation cases passed, plus
+  2 navigation-layout cases. The layout fixture now resets its requested X
+  position before asserting its hidden-panel fallback; it previously left X at
+  400 while expecting 210. `git diff --check` passed. The new lifetime regression
+  covers preview opt-out, unavailable child-model queries, thread scope, queries
+  outside container initialization and native-true passthrough.
+- This verifies the lab's native display and UI simulation, not a vehicle or
+  physical FSD controller.
+
+
+## Browser patch verification (2026-10-22)
+
+The targeted V8 regression failed twice in native Tesla Chromium 148.0.7778.215: the second field was undefined instead of 1.1. The identical bounded worker body passed an independent Node/V8 control. The loaded ANGLE library embeds a101e2d1db6d; its compiled bindBuffer path was identified by cache, enum conversion and GL dispatch, and lacks the upstream dirty-bit correction. WebRTC portal paths remain unconfirmed in this X11/private-bus setup. See [the patch verification record](browser-patch-verification.md) for hashes, references and evidence limits. The page records typed outcomes without arbitrary-memory access or an execution payload.
+
+## Native browser security page (2026-10-22)
+
+See [the browser security review](browser-security-audit.md) for the executable
+identity, upstream references and limitations. The running native Tesla browser
+reported Chromium 148.0.7778.215 through UA Client Hints, matching --version.
+JavaScript, the WebAssembly function returning 42 and the WebGL pixel readback
+passed after reloading the updated local page. The local HTTP button returned
+HTTP 200. Both inline scripts parsed and eight comparison boundary checks passed
+under Node. Native screenshots were inspected.
+Renderer namespace/seccomp indicators were read independently from /proc; the
+page does not claim it can verify the OS sandbox. No CVE exploit was run and no
+browser protections were disabled. The existing user's link and other page tests
+were preserved. Raw evidence and the original page backup remain private.
+
+
 ## Experimental Model Y profile (2026-10-18)
 
 - Evidence: `ModelY` (car type), `NAMY` (restraints) and `Crossflow19` (wheel) are
@@ -641,3 +723,44 @@ python scripts/qa-running-ui.py docs/screenshots
 Add `--tools --cycle` to exercise display focus, screenshot export, restart and Stop/Start. These flags restart the local lab session. Add `--video /path/to/clip.mp4` to check the camera decoder and shared source preview. Open the firmware camera page to observe actual reception.
 
 Use the GUI's Python environment for this command. Inspect images before publication; screenshots of a firmware browser can contain a local URL or personal content. The standalone capture tool captures actual X11 display pixels and does not redact them.
+
+
+### 2026-11-05 — Native active Self-Driving panel
+
+On the configured 2026.26.6.5 Model 3 lab image, simulated Start now selects
+ActiveFsdExpanded with DAS_autopilotState=ActiveFsd and both Start/Stop unavailable.
+The native panel displays speed-profile choices and Max Speed Offset controls.
+Live screenshots verified the expanded controls, then native close collapsed it
+with the blue Self-Driving title and GUI_fsdPanelState=ActiveFsdCollapsed.
+The native speed-profile onboarding dialog was confirmed during this check.
+The change is an opt-in lab UI shim; no firmware image was modified. No physical
+vehicle or driving behavior was tested. The collapsed max-speed readout remains
+0 with the current parked simulation, which has no AP target-speed feedback.
+
+Reopening the collapsed panel by touch restored the expanded controls. The three
+native FSD test modules passed (9 tests), plus the new opt-in capability test
+(1 test). Compilation used -Wall -Wextra -Werror; git diff --check passed.
+
+### 2026-11-05 — FSD destination-based desktop motion
+
+The configured Model 3 image returned NAV_activeRouteStatus=Active and destination
+(43.769920 N, 1.362211 E). The local Valhalla endpoint returned a usable road
+polyline. Starting from the current simulated GPS followed a roughly 30.9 km
+route to that destination. Live readback confirmed VAPI_shiftState=D,
+DAS_autopilotState=ActiveFsd across the drive-rail transition, changing native
+navigation coordinates, and VAPI_vehicleSpeed=11.111 m/s at the 40 km/h cap.
+The current Miles preference produced 25 in VAPI_displaySpeed/GUI_displaySpeed.
+The GUI speed/drive-rail fields reject external setters on this image: the opt-in
+native shim mirrors the already simulated speed into the GUI values, using the
+native DataValue API. Screenshots confirmed the visible speedometer, D, navigation
+instructions and collapsed Self-Driving profile without the spurious 0 Max.
+
+Disabling the lab simulation returned motion feedback to idle and speed to zero,
+leaving Drive selected. The session was restarted normally after validation.
+The selected destination is reused, but the offline calculated path is not a
+capture of the native provider's exact route. No physical vehicle was involved.
+Focused validation: 66 service/route/panel/layout tests plus 4 native lifecycle
+cases passed. Coverage includes no destination, routing failure, destination
+change, manual takeover, arrival/disable stop, summary-only readout suppression,
+native speed mirroring, and engagement surviving the Start-from-Park condition
+changing during the shift to Drive. C compilation uses -Wall -Wextra -Werror.

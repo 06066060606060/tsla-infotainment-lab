@@ -70,7 +70,7 @@ def entries(root):
     return sorted(result, key=lambda item: item['target'])
 
 
-def original(root, member):
+def original(root, member, *, allow_missing=False):
     root = Path(root).resolve(strict=True)
     path = root.joinpath(*member.parts)
     # Refuse symlinks instead of letting absolute links reach the host filesystem.
@@ -79,8 +79,12 @@ def original(root, member):
             break
         if parent.is_symlink():
             raise ValueError('Choose the real firmware path instead of a symbolic link.')
+        if parent != path and parent.exists() and not parent.is_dir():
+            raise ValueError('A parent component of the firmware path is not a directory.')
+    if allow_missing and not path.exists():
+        return path
     if not path.is_file():
-        raise ValueError('Choose an existing regular file inside the firmware.')
+        raise ValueError('The firmware target must be a regular file, not a directory or special file.')
     return path
 
 
@@ -89,7 +93,10 @@ def put(data, identifier, root, target, filename):
     source = Path(filename).expanduser().resolve(strict=True)
     if not source.is_file():
         raise ValueError('Select a regular replacement file.')
-    mode = stat.S_IMODE(original(root, member).stat().st_mode) & 0o777
+    target_path = original(root, member, allow_missing=True)
+    # Existing targets retain their permissions. New files are readable, and
+    # preserve source executable bits without importing setuid/setgid flags.
+    mode = (stat.S_IMODE(target_path.stat().st_mode) & 0o777) if target_path.exists() else (0o644 | (source.stat().st_mode & 0o111))
     upper = tree(data, identifier)
     entries(upper)  # reject tampered storage before creating parent directories
     destination = upper.joinpath(*member.parts)

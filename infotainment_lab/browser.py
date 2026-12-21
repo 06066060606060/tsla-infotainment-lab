@@ -1,5 +1,7 @@
 """Profiles for the firmware's ordinary desktop Chromium instances."""
 from pathlib import Path
+import json
+import os
 import re
 from urllib.parse import urlsplit
 
@@ -50,10 +52,53 @@ def resolver_rules(*loopback: str) -> str:
     return '--host-resolver-rules=' + ', '.join(rules)
 
 
+def theater_user_agent_suffix(firmware: Path, state: Path) -> str:
+    """Build the identity appended by the firmware's theater.youtube config.
+
+    The native theater launcher uses this suffix when it starts Chromium.  The
+    lab starts the browser itself, so without reproducing it YouTube serves an
+    unsupported generic browser page instead of the automotive front end.
+    Missing metadata is deliberately treated as an empty suffix for unit tests
+    and for images that do not ship the customer-version file.
+    """
+    version_path = firmware / 'etc/customer-version'
+    try:
+        version = version_path.read_text(encoding='utf-8').strip()
+    except (OSError, UnicodeError):
+        return ''
+    if not version:
+        return ''
+    car_type = ''
+    try:
+        profile = json.loads((state / 'vehicle-profile.json').read_text(encoding='utf-8'))
+        signals = profile.get('signals', {}) if isinstance(profile, dict) else {}
+        car_type = str(signals.get('VAPI_carType', '')).strip()
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        pass
+    if not car_type:
+        car_type = 'Model3'
+    try:
+        sku = Path('/sys/devices/virtual/dmi/id/product_sku').read_text(encoding='utf-8').strip()
+    except (OSError, UnicodeError):
+        sku = ''
+    return f'Tesla/{version} TESLA_AUTO_{sku or "0"}_2025_TESLA_{car_type.upper()}'
+
+
+def theater_extensions(firmware: Path) -> list[str]:
+    """Return the signed-in-cookie and YouTube helpers shipped by the image.
+
+    Do not load arbitrary extension directories: this is an explicit allowlist
+    for the two assets used by the Theater YouTube app.
+    """
+    root = firmware / 'etc/chromium/extensions'
+    return [str(path) for name in ('cookies', 'youtube')
+            if (path := root / name).is_dir()]
+
+
 def browser_arguments(firmware: Path, state: Path, runtime: Path, mode: str) -> list[str]:
     service, title, instance = ('ChromiumApp', 'ChromiumApp', 'ChromiumApp') if mode == 'media' else MODES[mode]
     profile = state / ('chromium-profile' if mode == 'browser' else 'chromium-' + mode + '-profile')
-    return [str(firmware / 'usr/lib/tesla-chromium/tesla-chromium-main'),
+    args = [str(firmware / 'usr/lib/tesla-chromium/tesla-chromium-main'),
             '--ozone-platform=x11', '--force-device-scale-factor=1', '--disable-setuid-sandbox',
             '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-notifications',
             '--disable-crashpad-for-testing', '--disable-breakpad', '--disable-crash-reporter',
@@ -63,8 +108,29 @@ def browser_arguments(firmware: Path, state: Path, runtime: Path, mode: str) -> 
             f'--window-title={title}', f'--app-window-name={instance}', f'--keyboard-app-name={instance}',
             '--supports-active-window', f'--tesla-dbus-service-name=com.tesla.{service}',
             f'--tesla-dbus-interface-name=com.tesla.{service}', f'--tesla-dbus-object-path=/{service}',
-            '--tesla-dbus-observe-loading', f'--class=TeslaMCU2-{mode}', '--enable-logging=stderr', resolver_rules(),
-            (runtime / 'welcome.html').as_uri()]
+            '--tesla-dbus-observe-loading', f'--class=TeslaMCU2-{mode}', '--enable-logging=stderr', resolver_rules()]
+    if mode == 'theater':
+        # Theater is an embedded app, not the general-purpose browser.  The
+        # firmware hides Chromium chrome and loads these two image-provided
+        # helpers before navigating to the YouTube theater URL.
+        args += ['--disable-status-bubble', '--disable-tab-strip', '--disable-toolbar', '--disable-location-bar']
+        # The firmware's theater config appends a Tesla identity to Chromium's
+        # UA.  YouTube responds to that identity with a redirect to
+        # m.youtube.com; this embedded Chromium build then aborts that mobile
+        # navigation (ERR_ABORTED / code 4).  The lab's Theater is a normal
+        # web session, so leave the base Chromium UA intact.  Keep the helper
+        # above available for diagnostics and future images that need an
+        # explicit vendor UA override.
+        # The stock page must remain usable even when an image ships optional
+        # Theater helpers.  They are enabled explicitly with
+        # TESLA_THEATER_EXTENSIONS=1; this keeps a renderer failure in a
+        # third-party helper from taking down the native YouTube page.
+        if os.environ.get('TESLA_THEATER_EXTENSIONS') == '1':
+            extensions = theater_extensions(firmware)
+            if extensions:
+                args.append('--load-extension=' + ','.join(extensions))
+    args.append((runtime / 'welcome.html').as_uri())
+    return args
 
 
 def media_browser_arguments(firmware: Path, state: Path, runtime: Path) -> list[str]:

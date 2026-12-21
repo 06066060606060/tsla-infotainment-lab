@@ -162,12 +162,20 @@ def screen_size(env=None, *, run=subprocess.run):
         return None
 
 
-def firmware_scale(single_display, env=None, *, run=subprocess.run):
+def firmware_scale(single_display, env=None, *, run=subprocess.run, base_size=None):
     """Scale for the firmware displays of a session starting on this desktop."""
     scale = scale_factor(env, run=run)
     if scale <= 1:
         return 1.0
-    sizes = [(1920, 1200)] if single_display else [(720, 1152), (1280, 480)]
+    native = None
+    if isinstance(base_size, (list, tuple)) and len(base_size) == 2:
+        try:
+            width, height = int(base_size[0]), int(base_size[1])
+            if width > 0 and height > 0:
+                native = (width, height)
+        except (TypeError, ValueError):
+            native = None
+    sizes = [native] if native else [(1920, 1200)] if single_display else [(720, 1152), (1280, 480)]
     return fit_scale(scale, screen_size(env, run=run), sizes)
 
 

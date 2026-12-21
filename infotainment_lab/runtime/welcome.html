@@ -3,11 +3,31 @@
 <style>
 *{box-sizing:border-box}body{margin:0;background:#10191e;color:#edf4f5;font:22px system-ui}main{max-width:980px;margin:42px auto;padding:24px}small{color:#68d7ba;letter-spacing:3px}h1{font-size:44px;margin:14px 0}h2{font-size:26px;margin:18px 0 10px}p{color:#9caeb9;line-height:1.5}a,button{display:inline-block;padding:12px 18px;border:0;border-radius:8px;background:#68d7ba;color:#102921;text-decoration:none;font:inherit;margin:0 8px 8px 0;cursor:pointer}input,textarea{padding:12px;background:#20313a;border:1px solid #3a515d;border-radius:7px;color:white;font:inherit;max-width:100%}textarea{width:100%;height:76px}pre{white-space:pre-wrap;font-size:16px;color:#87a4b4}.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.card{background:#18262e;border:1px solid #314650;border-radius:14px;padding:18px}#track{height:92px;position:relative;background:#0e1b23;border-radius:10px;overflow:hidden;touch-action:none}#tile{position:absolute;left:8px;top:14px;padding:16px;background:#68d7ba;border-radius:10px;color:#102921;cursor:grab;user-select:none;touch-action:none}output{color:#a0efcc}video{display:block;width:100%;max-height:250px;background:#080d11;border-radius:10px}#slider{width:100%;padding:0}label{display:block;margin-bottom:8px}
 @media(max-width:760px){main{margin:16px auto;padding:16px}.grid{grid-template-columns:1fr}h1{font-size:34px}}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #edf4f5;outline-offset:3px}
+
+.security{margin:18px 0}.security pre{overflow-wrap:anywhere}.security table{width:100%;border-collapse:collapse;font-size:17px}.security th,.security td{text-align:left;padding:12px 8px;vertical-align:top;border-bottom:1px solid #314650}.security th{color:#9caeb9}.security .table-scroll{overflow-x:auto}.security a{font-size:16px;padding:6px 10px}.security .pass{color:#a0efcc}.security .review{color:#ffd280}.security .unknown{color:#9caeb9}.security #security-json{height:220px;font:15px monospace;white-space:pre}.security summary{cursor:pointer;margin:12px 0}.security button:disabled{opacity:.6;cursor:wait}
 </style><main><small>TSLA INFOTAINMENT LAB</small><h1>Browser test page</h1>
-<p>Test touch, mouse, keyboard, audio, video and graphics. All tests run locally.</p>
+<p>Test touch, mouse, keyboard, audio, video, graphics and browser security signals. Checks run locally; external links open only when selected.</p>
 <pre id="environment"></pre>
+<a href="https://www.whatismybrowser.com/detect/what-version-of-chrome-do-i-have/">test site</a>
 <button id="network">Test local HTTP</button><output id="network-status" role="status">Not tested</output>
 <p><button id="audio">Play test tone</button><output id="message" role="status">Not tested</output></p>
+
+<section class="card security" aria-labelledby="security-title">
+<h2 id="security-title">Browser security checks</h2>
+<p>Identify this browser and test normal engine functions. Default checks request no camera or microphone access and send no report. The optional V8 regression below can reproduce a known bug and may close this tab.</p>
+<button id="security-run">Run local checks</button><button id="security-report">Show JSON report</button>
+<output id="security-status" role="status">JavaScript has not completed the checks.</output>
+<pre id="security-identity"></pre>
+<p><button id="v8-patch-probe">Run V8 patch regression</button><output id="v8-patch-status" role="status">Not run</output></p>
+<p>This optional, bounded regression checks the class-field transition addressed by CVE-2026-11645 in a worker. An affected engine may close this browser tab. A pass alone does not attest that the patch is installed.</p>
+<div class="table-scroll"><table><thead><tr><th>Check</th><th>Result</th><th>Meaning</th></tr></thead><tbody id="security-checks"></tbody></table></div>
+<h2>Upstream version comparison</h2>
+<p>Reference snapshot: 22 October 2026. The optional regression above provides a targeted behavioral result; this table only compares versions. This is a selected list, not a complete CVE scan. Comparison uses stable release references; Extended Stable and vendor backports are not mapped. Version matches need patch verification; passing the checks above does not prove that vulnerabilities are fixed.</p>
+<div class="table-scroll"><table><thead><tr><th>Advisory</th><th>Upstream fix reference</th><th>Version assessment</th></tr></thead><tbody id="security-advisories"></tbody></table></div>
+<p>A webpage cannot verify the OS sandbox or vendor backports. Check the running processes separately. A secure loopback context does not mean the HTTP connection uses TLS.</p>
+<details id="security-report-details"><summary>Local report · select and copy</summary><textarea id="security-json" readonly aria-label="Browser security JSON report"></textarea></details>
+<noscript><p>JavaScript is disabled or unavailable. Engine checks and version assessment cannot run.</p></noscript>
+</section>
 <div class="grid"><section class="card"><h2>Drag</h2><label for="slider">Slider · <output id="value">20</output></label><input id="slider" type="range" min="0" max="100" value="20"><div id="track"><div id="tile">Drag me</div></div><p><output id="drag">Moves: 0 · Releases: 0</output></p></section>
 <section class="card"><h2>Text input</h2><label for="text-input">Type and select text</label><textarea id="text-input">Infotainment Lab · test 🚘</textarea><p>Click here and try typing, or select the text with Ctrl+A.</p><output id="keyboard">Key events: 0</output></section></div>
 <section class="card" style="margin-top:18px"><h2>Video</h2><video id="video" controls muted playsinline></video><button id="video-start" style="margin-top:12px">Play demo</button><span id="video-status">Local generated video</span></section>
@@ -30,4 +50,143 @@ tile.onpointerup=tile.onpointercancel=()=>{if(down){down=false;releases++;drag.t
 const canvas=document.createElement('canvas');canvas.width=960;canvas.height=400;const ctx=canvas.getContext('2d'),video=document.querySelector('#video');let frame=0;
 function draw(){frame++;ctx.fillStyle='#102930';ctx.fillRect(0,0,960,400);ctx.fillStyle='#68d7ba';ctx.fillRect((frame*4)%1040-80,280,80,8);ctx.font='48px system-ui';ctx.fillText('Infotainment Lab',60,135);ctx.font='28px system-ui';ctx.fillStyle='#b9d8d9';ctx.fillText('Local video · '+(frame/24).toFixed(1)+' s',60,198);}
 draw();let videoTimer;document.querySelector('#video-start').onclick=async()=>{try{if(!videoTimer)videoTimer=setInterval(draw,1000/24);if(!video.srcObject)video.srcObject=canvas.captureStream(24);await video.play();document.querySelector('#video-status').textContent='Playing';}catch(e){document.querySelector('#video-status').textContent=e.message;}};
-</script></html>
+</script>
+<script>
+(() => {
+'use strict';
+const byId = id => document.getElementById(id);
+const advisories = [
+  {id:'CVE-2026-11645', component:'V8 memory access · High · exploitation reported', fixed:'149.0.7827.103', platform:'all', source:'https://nvd.nist.gov/vuln/detail/CVE-2026-11645'},
+  {id:'CVE-2026-10881', component:'ANGLE memory access · Critical', fixed:'149.0.7827.53', platform:'all', source:'https://chromereleases.googleblog.com/2026/06/stable-channel-update-for-desktop.html'},
+  {id:'CVE-2026-11074', component:'Linux WebRTC use after free · Medium', fixed:'149.0.7827.53', platform:'linux', source:'https://nvd.nist.gov/vuln/detail/CVE-2026-11074'}
+];
+let report = {};
+function row(parent, values, style) {
+  const tr = document.createElement('tr');
+  for (const value of values) {
+    const cell = document.createElement('td');
+    if (value instanceof Node) cell.append(value); else cell.textContent = value;
+    tr.append(cell);
+  }
+  if (style) tr.lastElementChild.className = style;
+  parent.append(tr);
+}
+function compare(a,b) {
+  const aa=a.split('.').map(Number), bb=b.split('.').map(Number);
+  for (let i=0;i<4;i++) { const d=(aa[i]||0)-(bb[i]||0); if(d) return Math.sign(d); }
+  return 0;
+}
+function assessment(browser, item) {
+  if (item.platform === 'linux' && browser.platform && !/linux/i.test(browser.platform)) return 'Platform does not match';
+  if (!browser.version || (item.platform === 'linux' && !browser.platform)) return 'Unknown · browser or platform unavailable';
+  if (browser.reduced && browser.version.split('.')[0] === item.fixed.split('.')[0]) return 'Unknown · reduced version';
+  return compare(browser.version,item.fixed)<0 ? 'Version match · patch verification needed' : 'No upstream version match · not a security certification';
+}
+async function identity() {
+  const ua=navigator.userAgent;
+  const browser={user_agent:ua, platform:navigator.userAgentData?.platform || navigator.platform || '', version:null, version_source:'unavailable', reduced:false};
+  const match=ua.match(/(?:HeadlessChrome|Chrome|Chromium)\/(\d+(?:\.\d+){1,3})/);
+  if(match) {browser.version=match[1];browser.version_source='User-Agent';}
+  if(navigator.userAgentData?.getHighEntropyValues) {
+    try {
+      const data=await navigator.userAgentData.getHighEntropyValues(['fullVersionList','platform']);
+      const brand=data.fullVersionList?.find(b=>b.brand==='Chromium');
+      if(brand) {browser.version=brand.version;browser.version_source='UA Client Hints · Chromium';}
+      browser.platform=data.platform || browser.platform;
+    } catch(error) {browser.hints_error=error.name;}
+  }
+  browser.reduced=!!browser.version && /\.0\.0\.0$/.test(browser.version);
+  return browser;
+}
+async function run() {
+  const button=byId('security-run');button.disabled=true;
+  byId('security-status').textContent='Checking locally…';
+  byId('security-checks').replaceChildren();byId('security-advisories').replaceChildren();
+  report={checked_at:new Date().toISOString(),reference_date:'2026-10-22',scope:'Local capabilities, upstream version comparison and optional bounded regression; no binary attestation or memory exploitation',checks:[]};
+  const check=(name,result,meaning,style='unknown')=>{
+    report.checks.push({name,result,meaning});row(byId('security-checks'),[name,result,meaning],style);
+  };
+  try {
+    report.browser=await identity();
+    const browser=report.browser;
+    byId('security-identity').textContent=`Chromium version · ${browser.version || 'Unknown'}${browser.reduced?' (reduced)':''}\nSource · ${browser.version_source}\nPlatform · ${browser.platform || 'Unknown'}\nOrigin · ${location.origin}\nUser-Agent · ${browser.user_agent}`;
+    check('Secure context',String(isSecureContext),location.protocol==='https:'?'HTTPS context':'Loopback may be trustworthy over HTTP; this is not a TLS test');
+    check('Cross-origin isolation',String(crossOriginIsolated),'A missing COOP/COEP configuration is not proof of a browser vulnerability');
+    check('OS sandbox','Not measurable here','Requires process inspection outside the webpage');
+    const sum=Array.from({length:256},(_,i)=>i+1).reduce((a,b)=>a+b,0);
+    check('JavaScript',''+(sum===32896?'PASS':'FAIL'),'Bounded arithmetic smoke test; not a V8 CVE test',sum===32896?'pass':'review');
+    try {
+      const bytes=new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,10,1,6,97,110,115,119,101,114,0,0,10,6,1,4,0,65,42,11]);
+      const wasm=await WebAssembly.instantiate(bytes);
+      const ok=wasm.instance.exports.answer()===42;
+      check('WebAssembly',ok?'PASS':'FAIL','A tiny module returns 42; no malformed input or memory pressure',ok?'pass':'review');
+    } catch(error) {check('WebAssembly','Unavailable / blocked',error.name);}
+    try {
+      if(!gl) throw new Error('WebGL unavailable');
+      gl.clearColor(.25,.5,.75,1);gl.clear(gl.COLOR_BUFFER_BIT);
+      const pixel=new Uint8Array(4);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+      const ok=gl.getError()===gl.NO_ERROR && [64,128,191,255].every((v,i)=>Math.abs(pixel[i]-v)<=1);
+      report.graphics={version:gl.getParameter(gl.VERSION),renderer:ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER),vendor:ext?gl.getParameter(ext.UNMASKED_VENDOR_WEBGL):gl.getParameter(gl.VENDOR)};
+      check('WebGL',ok?'PASS':'FAIL','One color clear/readback; normal rendering only',ok?'pass':'review');
+    } catch(error) {check('WebGL','Unavailable / blocked',error.message);}
+    check('WebRTC API',typeof RTCPeerConnection==='function'?'Available':'Unavailable','Presence only; no peers, network traffic or media permissions requested');
+    report.advisories=advisories.map(item=>({...item,assessment:assessment(browser,item)}));
+    for(const item of report.advisories) {
+      const link=document.createElement('a');link.href=item.source;link.textContent=item.id;link.target='_blank';link.rel='noopener noreferrer';
+      const name=document.createElement('div');name.append(link,document.createElement('br'),document.createTextNode(item.component));
+      row(byId('security-advisories'),[name,item.fixed,item.assessment],item.assessment.startsWith('Version match')?'review':'unknown');
+    }
+    byId('security-status').textContent='Checks complete · CVE exploitability not tested';
+    document.documentElement.dataset.securityChecks='complete';
+  } catch(error) {
+    report.error=error.message;byId('security-status').textContent='Checks incomplete · '+error.message;
+    document.documentElement.dataset.securityChecks='incomplete';
+  } finally {
+    const saved=byId('security-json').dataset.v8Probe;
+    if(saved) {const probe=JSON.parse(saved);if(probe.browser_version===report.browser?.version)report.v8_patch_regression=probe;}
+    byId('security-json').value=JSON.stringify(report,null,2);button.disabled=false;
+    console.info('LabBrowserSecurity '+JSON.stringify(report));
+  }
+}
+byId('security-run').onclick=run;
+byId('security-report').onclick=()=>{byId('security-report-details').open=true;byId('security-json').focus();byId('security-json').select();};
+run();
+})();
+</script>
+
+<script>
+(() => {
+const button=document.getElementById('v8-patch-probe'),status=document.getElementById('v8-patch-status');
+button.onclick=()=>{
+  button.disabled=true;status.textContent='Running once in a worker…';
+  // Semantic regression for the publicly released V8 fix, not an exploit.
+  // https://chromium.googlesource.com/v8/v8/+/346c5c56a657a35d8c0e11c9463aeea7d83b857b
+  const script=`try {
+    let field='AA',initial=2;
+    class Derived extends Function { [field]=initial; }
+    const first=new Derived("'use strict'");
+    initial=1.1;
+    const second=new Derived("'use strict'");
+    const values=[first[field],second[field]];
+    postMessage({result:values[0]===2 && values[1]===1.1?'PASS':'FAIL',values,observed:values.map(v=>({type:typeof v,text:String(v)}))});
+  } catch(error) {postMessage({result:'ERROR',name:error.name,message:error.message});}`;
+  const url=URL.createObjectURL(new Blob([script],{type:'text/javascript'}));
+  let worker,timer,done=false;
+  function finish(result) {
+    if(done)return;done=true;clearTimeout(timer);if(worker)worker.terminate();URL.revokeObjectURL(url);
+    status.className=result.result==='FAIL'?'review':result.result==='PASS'?'pass':'unknown';
+    status.textContent=result.result+' · '+(result.result==='PASS'?'regression passed; patch presence not attested':result.result==='FAIL'?'unexpected class-field values; investigate':'no patch verdict');
+    button.disabled=false;
+    const area=document.getElementById('security-json');
+    try {const report=JSON.parse(area.value);result.browser_version=report.browser?.version;report.v8_patch_regression=result;area.dataset.v8Probe=JSON.stringify(result);area.value=JSON.stringify(report,null,2);} catch(error) {}
+    console.info('LabV8PatchProbe '+JSON.stringify(result));
+  }
+  try {
+    worker=new Worker(url);worker.onmessage=e=>finish(e.data);
+    worker.onerror=e=>{e.preventDefault();finish({result:'ERROR',message:e.message});};
+    timer=setTimeout(()=>finish({result:'TIMEOUT'}),5000);
+  } catch(error) {finish({result:'ERROR',message:error.message});}
+};
+})();
+</script>
+</html>

@@ -68,7 +68,8 @@ int main(void) {
  panel.x=440;target_x=400;sample("right");
  /* A native move outside navigation layout must remain untouched. */
  move(&turn,410,60,0,2,0);printf("unrelated=%d,%d ",turn.x,turn.y);
- panel.visible=false;sample("reset");puts("");
+ /* Restore the requested position before checking the hidden-panel fallback. */
+ panel.visible=false;target_x=210;sample("reset");puts("");
 }
 """)
     exe = tmp_path / 'probe'

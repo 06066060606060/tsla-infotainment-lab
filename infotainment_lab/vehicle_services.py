@@ -96,9 +96,23 @@ class VehicleServices:
 
 
     @classmethod
+    def from_saved(cls, value: dict) -> "VehicleServices":
+        """Read older session state without accepting obsolete API commands."""
+        if isinstance(value, dict) and 'route_following' in value:
+            # Older sessions stored this flag here; this service model has no
+            # route controller. Preserve every supported setting during migration.
+            if type(value['route_following']) is not bool:
+                raise ValueError("Saved route_following must be true or false.")
+            value = {key: item for key, item in value.items() if key != 'route_following'}
+        return cls.parse(value)
+
+    @classmethod
     def parse(cls, value: dict) -> "VehicleServices":
-        if not isinstance(value, dict) or set(value) - set(FIELD_SPECS):
-            raise ValueError("Unknown vehicle service field.")
+        if not isinstance(value, dict):
+            raise ValueError("Vehicle services must be an object.")
+        unknown = set(value) - set(FIELD_SPECS)
+        if unknown:
+            raise ValueError("Unknown vehicle service field: " + ", ".join(sorted(map(str, unknown))) + ".")
         value = dict(value)
         if 'exterior_light_mode' not in value:
             value['exterior_light_mode'] = 'On' if value.get('headlights') is True else 'Off'
@@ -215,7 +229,7 @@ CAPABILITIES = {
     "parking": {"mode": "local-display", "detail": "Opt-in simulated ultrasonic Park Assist status and ten adjustable distances in centimeters; no camera perception, physical sensors, CAN frames or automatic steering."},
     "vehicle_hardware": {"mode": "unavailable", "detail": "Physical ECU/CAN, powertrain, charging equipment and vehicle sensors are not connected."},
     "account_services": {"mode": "unavailable", "detail": "Tesla account, phone key, cellular provisioning, payments and cloud-only services are not emulated."},
-    "driver_assistance": {"mode": "local-display", "detail": "Opt-in native Self-Driving button and engagement UI simulation on the configured Model 3 image. Start/Stop changes display state only; no steering, speed, gear or driving controller. Dashcam ADAS metadata remains separately available."},
+    "driver_assistance": {"mode": "local-display", "detail": "Opt-in native Self-Driving button and engagement UI simulation on the configured vehicle image. Start opens the native Self-Driving panel; the lab switch disables simulation. Local Drive, speed, steering and GPS simulation follows the selected navigation destination; no physical driving controller. Dashcam ADAS metadata remains separately available."},
 }
 
 

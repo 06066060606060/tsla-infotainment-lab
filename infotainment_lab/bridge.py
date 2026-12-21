@@ -112,7 +112,7 @@ class Work(QRunnable):
                 result = json.loads(warm_call(runner, [self.action, *args], 120, env=env,
                                               **({"creationflags": options["creationflags"]} if "creationflags" in options else {})))
             else:
-                completed = subprocess.run(argv, timeout=2400 if self.action == 'setup' else 1200 if self.action in ("import", "qemu-check") else 120, **options)
+                completed = subprocess.run(argv, timeout=2400 if self.action == 'setup' else 1200 if self.action in ("import", "qemu-check") else 240 if self.action in ('usb-storage', 'usb-devices') else 120, **options)
                 lines = completed.stdout.replace("\x00", "").strip().splitlines()
                 result = json.loads(lines[-1]) if lines else {"ok": False, "error": completed.stderr.strip()[-2000:]}
             if not isinstance(result, dict): raise ValueError("Invalid worker response")

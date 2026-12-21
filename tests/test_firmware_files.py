@@ -67,10 +67,31 @@ def test_refuses_tampered_replacement_storage(tmp_path, image):
         files.remove(data, ID, '/usr/share/test.qml')
 
 
-def test_missing_original_is_not_added_to_firmware(tmp_path, image):
+def test_add_missing_file_and_parents_without_changing_original(tmp_path, image):
     root, _, source = image
-    with pytest.raises(ValueError, match='existing regular file'):
-        files.put(tmp_path / 'data', ID, root, '/missing', source)
+    data = tmp_path / 'data'
+    source.chmod(0o640)
+    files.put(data, ID, root, '/new/folder/file.txt', source)
+    added = files.tree(data, ID) / 'new/folder/file.txt'
+    assert added.read_bytes() == source.read_bytes()
+    assert added.stat().st_mode & 0o7777 == 0o644
+    assert not (root / 'new').exists()
+    assert files.remove(data, ID, '/new/folder/file.txt') == []
+    assert not added.exists()
+
+
+def test_added_executable_has_no_special_permissions(tmp_path, image):
+    root, _, source = image
+    source.chmod(0o4755)
+    files.put(tmp_path/'data', ID, root, '/new-tool', source)
+    assert (files.tree(tmp_path/'data', ID)/'new-tool').stat().st_mode & 0o7777 == 0o755
+
+
+@pytest.mark.parametrize('target', ['/usr/share', '/usr/share/test.qml/child'])
+def test_add_refuses_directory_or_file_parent(tmp_path, image, target):
+    root, _, source = image
+    with pytest.raises(ValueError):
+        files.put(tmp_path/'data', ID, root, target, source)
 
 
 def test_changed_source_is_not_published(tmp_path, image, monkeypatch):

@@ -2,6 +2,35 @@
 
 ## Unreleased — Console, vehicle config and Service Mode
 
+- Diagnostics > USB storage now mounts PC folders read-write. Changes made in the native session are saved directly in the selected folder.
+
+- Firmware replacements can add missing files and parent folders to the private overlay. Removing an added entry removes it from the view; the original SquashFS stays unchanged.
+
+- Add Diagnostics > Network with kernel-observed IPv4/IPv6 outgoing events, bounded event history and loss counters. A persistent toggle blocks external traffic for the native lab cgroup while preserving localhost and unrelated host applications. Runtime setup installs the privileged eBPF observer; new sessions wait for enforcement readiness.
+
+- Runtime setup grants the desktop group read-only access to USB block devices and partitions through udev, independent of changing device names; internal disks are excluded.
+
+- Add explicit Compatibility share (admin) for usbipd filter conflicts, display forced-sharing state, verify its readback, and retain both diagnostic output streams.
+
+- Add read-only mounting of Linux-visible physical USB storage from Diagnostics. Keep the image-reading appliance in an owned user service so it survives backend command exit; detect broken FUSE mounts for ejection and refuse physical detach while the lab uses the storage.
+
+- Fix native USB discovery: ship the filesystem hash helper on the firmware process PATH, expose the owned USB source at the LightShow path, publish numeric mount signals and report observed media indexing in Diagnostics.
+
+- Added Diagnostics > USB storage: read-only PC folders and ISO/raw IMG mounts, partition selection and explicit eject in native sessions. Runtime setup installs FUSE/guestfs tools; native media detection remains unverified.
+
+- Hide the uninitialized FSD cruise-target summary ("0 Max"). Simulated Start now selects Drive and follows an offline route to the active navigation destination with synchronized GPS/speed, gradual acceleration, arrival stop and manual takeover.
+
+- Replace the simulated Stop Self-Driving button with the native active Self-Driving panel on the left. Initialize driving-profile and maximum-speed controls for the opt-in preview, and preserve native collapse/expansion.
+
+- Recover vehicle-service settings saved with the obsolete `route_following` flag instead of rejecting every setting with a generic unknown-field error. Migrate only saved state, keep new API changes strict, and report unsupported field names. This restores Self-Driving simulation toggles and Park Assist telemetry for affected sessions.
+- Keep the native Start/Stop Self-Driving palette blue in the opted-in UI simulation, including Drive/high-speed presentation. The styling query is scoped to `updateBlueStatesAllowed`; gear and availability queries elsewhere keep their native results.
+
+- Fix startup of the opt-in Model 3 Self-Driving panel when destination-behavior support is unavailable. Keep its parent-owned destination view alive during expanded-container initialization so cluster visibility callbacks cannot reuse a deleted view; destination model queries retain their native availability.
+
+- Add an opt-in, bounded V8 class-field regression to the local browser page and include typed results in its JSON report. Record the native regression failure and missing ANGLE buffer-state fix on the audited Tesla build; keep the portal-specific WebRTC finding qualified.
+
+- Add local browser security diagnostics: full Chromium version, context signals, bounded JavaScript/WebAssembly/WebGL checks, selected upstream advisory comparisons and a copyable JSON report. Fix the malformed local HTTP handler that prevented the page scripts from running. Version matches explicitly require vendor patch verification.
+
 - **The EU market switch waits for Apply.** It is part of the Vehicle tab's Apply (one save, one restart) and no longer snaps back before you press it. Applying a changed market also moves the simulated location to the first city of the new market (Paris or New York), so the car does not loop between regions.
 - **Jump to a city.** Controls > Navigation has a **Jump to** selector that follows the market switch: with EU market on it lists Paris, Berlin, Munich, Frankfurt, London, Amsterdam, Rome, Madrid and Barcelona; otherwise New York, Los Angeles, San Francisco, Seattle, Austin, Chicago and Miami. It fills Latitude and Longitude, which move the simulated GPS as before; it does not switch the market, and navigation needs a map image that covers the city.
 - **The panel is more responsive on the Debug, CAN, Gateway and Controls pages.** Frequent, short backend actions (status, previews, debug, CAN, controls and the service setters) now reuse a warm `backend.py serve` process instead of starting a new interpreter for every call, which cut about 75 ms from each one. Long actions (import, setup, start, stop) still run as one-shot processes.

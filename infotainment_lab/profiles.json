@@ -2,6 +2,31 @@
   "schema": 1,
   "profiles": [
     {
+      "id": "infoz-ct-2026.44.25",
+      "version": "2026.44.25",
+      "variant": "ct",
+      "name": "Cybertruck · INFOZ (experimental)",
+      "architecture": "x86_64",
+      "single_display": true,
+      "experimental": true,
+      "center_build_id": "c5bc86d1d0039b4581d783c5a6c7648ff0edf9fd",
+      "vehicle_type": "Cybertruck",
+      "display_size": [2560, 1440],
+      "ui_target": "INFOZ",
+      "limits": ["Native single-display session only. Cybertruck vehicle services and media require separate validation."]
+    },
+    {
+      "id": "infoz-3y-2026.44.3.2",
+      "version": "2026.44.3.2",
+      "variant": "3y",
+      "name": "Model 3 / Y · INFOZ (experimental)",
+      "architecture": "x86_64",
+      "single_display": true,
+      "experimental": true,
+      "center_build_id": "28c81a886516a49f2786a8a683768c31ccc2bfdb",
+      "limits": ["Native single-display session only. Media and navigation require separate validation."]
+    },
+    {
       "id": "mcu2-2026.26.6.1",
       "version": "2026.26.6.1",
       "variant": "modelsx_info2",
